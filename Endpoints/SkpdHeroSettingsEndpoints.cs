@@ -12,7 +12,7 @@ public static class SkpdHeroSettingsEndpoints
     {
         var group = app.MapGroup("/api/v1/skpd-hero-settings")
             .WithTags("SKPD Hero Settings")
-            .RequireAuthorization("CanManageSkpdSections");
+            .RequireAuthorization("CanManageSkpdHero");
 
         // ─── Hero Settings ──────────────────────────────────────────
 
@@ -53,6 +53,7 @@ public static class SkpdHeroSettingsEndpoints
             HttpContext httpContext,
             ISkpdHeroSettingsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (user.IsSuperAdmin() && !request.SkpdId.HasValue)
@@ -77,6 +78,7 @@ public static class SkpdHeroSettingsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPSERT_SKPD_HERO_SETTINGS", "skpd.hero_settings.upsert", "skpd_hero_settings", updated.Id,
                 "success", "updated", oldData: oldData, newData: updated, ct: ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(effectiveSkpdId.Value, ct);
 
             return Results.Ok(new
             {
@@ -121,6 +123,7 @@ public static class SkpdHeroSettingsEndpoints
             HttpContext httpContext,
             ISkpdHeroSettingsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             var textAlign = (request.TextAlign ?? string.Empty).Trim().ToLowerInvariant();
@@ -134,6 +137,7 @@ public static class SkpdHeroSettingsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "CREATE_HERO_SLIDE", "skpd.hero_slide.create", "skpd_hero_slides", slide.Id,
                 "success", "created", newData: slide, ct: ct);
+            await renderConfigInvalidator.InvalidateHeroSettingAsync(slide.HeroSettingId, ct);
 
             return Results.Ok(new
             {
@@ -150,6 +154,7 @@ public static class SkpdHeroSettingsEndpoints
             HttpContext httpContext,
             ISkpdHeroSettingsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             var textAlign = (request.TextAlign ?? string.Empty).Trim().ToLowerInvariant();
@@ -167,6 +172,7 @@ public static class SkpdHeroSettingsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_HERO_SLIDE", "skpd.hero_slide.update", "skpd_hero_slides", id,
                 "success", "updated", oldData: oldSlide, newData: updated, ct: ct);
+            await renderConfigInvalidator.InvalidateHeroSettingAsync(oldSlide.HeroSettingId, ct);
 
             return Results.Ok(new
             {
@@ -182,6 +188,7 @@ public static class SkpdHeroSettingsEndpoints
             HttpContext httpContext,
             ISkpdHeroSettingsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             var old = await service.GetSlideByIdAsync(id, ct);
@@ -193,6 +200,7 @@ public static class SkpdHeroSettingsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_HERO_SLIDE", "skpd.hero_slide.delete", "skpd_hero_slides", id,
                 "success", "deleted", oldData: old, ct: ct);
+            await renderConfigInvalidator.InvalidateHeroSettingAsync(old.HeroSettingId, ct);
 
             return Results.NoContent();
         });
@@ -204,6 +212,7 @@ public static class SkpdHeroSettingsEndpoints
             HttpContext httpContext,
             ISkpdHeroSettingsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             await service.ReorderSlidesAsync(heroSettingId, request.Ids, ct);
@@ -211,6 +220,7 @@ public static class SkpdHeroSettingsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "REORDER_HERO_SLIDES", "skpd.hero_slide.reorder", "skpd_hero_slides", heroSettingId,
                 "success", "reordered", ct: ct);
+            await renderConfigInvalidator.InvalidateHeroSettingAsync(heroSettingId, ct);
 
             return Results.NoContent();
         });

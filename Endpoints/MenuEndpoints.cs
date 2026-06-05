@@ -82,6 +82,7 @@ public static class MenuEndpoints
             ClaimsPrincipal   user,
             IMenuService      service,
             IAuditService     auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext       httpContext,
             CancellationToken ct) =>
         {
@@ -113,6 +114,7 @@ public static class MenuEndpoints
             await auditService.LogAsync(user, httpContext,
                 "CREATE_MENU", "menu.create", "menus", created.Id,
                 "success", "created", oldData: null, newData: created, ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(skpdId, ct);
 
             return Results.Created($"/api/v1/menus/{created.Id}",
                 new { status = "success", data = created });
@@ -125,6 +127,7 @@ public static class MenuEndpoints
             ClaimsPrincipal   user,
             IMenuService      service,
             IAuditService     auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext       httpContext,
             CancellationToken ct) =>
         {
@@ -149,6 +152,7 @@ public static class MenuEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_MENU", "menu.update", "menus", id,
                 "success", "updated", oldData: null, newData: request, ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(menuSkpdId, ct);
 
             return Results.Ok(new { status = "success", message = "Menu berhasil diperbarui." });
         }).RequireAuthorization("CanEditMenu");
@@ -160,6 +164,7 @@ public static class MenuEndpoints
             ClaimsPrincipal   user,
             IMenuService      service,
             IAuditService     auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext       httpContext,
             CancellationToken ct) =>
         {
@@ -180,6 +185,7 @@ public static class MenuEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_MENU", "menu.delete", "menus", id,
                 "success", "deleted", oldData: null, newData: null, ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(menuSkpdId, ct);
 
             return Results.Ok(new { status = "success", message = "Menu dan semua item berhasil dihapus." });
         }).RequireAuthorization("CanDeleteMenu");
@@ -194,6 +200,7 @@ public static class MenuEndpoints
             ClaimsPrincipal           user,
             IMenuService              service,
             IAuditService             auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext               httpContext,
             CancellationToken         ct) =>
         {
@@ -217,6 +224,7 @@ public static class MenuEndpoints
                     oldData: null,
                     newData: new { menuId, itemCount = items.Count },
                     ct);
+                await renderConfigInvalidator.InvalidateSkpdAsync(menuSkpdId, ct);
 
                 return Results.Ok(new { status = "success", data = updated });
             }
@@ -242,6 +250,7 @@ public static class MenuEndpoints
             ClaimsPrincipal        user,
             IMenuService           service,
             IAuditService          auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext            httpContext,
             CancellationToken      ct) =>
         {
@@ -273,6 +282,7 @@ public static class MenuEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "CREATE_MENU_ITEM", "menu.item.create", "menu_items", created.Id,
                     "success", "created", oldData: null, newData: created, ct);
+                await renderConfigInvalidator.InvalidateSkpdAsync(menuSkpdId, ct);
 
                 return Results.Created($"/api/v1/menus/{menuId}/items/{created.Id}",
                     new { status = "success", data = created });
@@ -291,6 +301,7 @@ public static class MenuEndpoints
             ClaimsPrincipal       user,
             IMenuService          service,
             IAuditService         auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext           httpContext,
             CancellationToken     ct) =>
         {
@@ -325,6 +336,7 @@ public static class MenuEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "UPDATE_MENU_ITEM", "menu.item.update", "menu_items", id,
                     "success", "updated", oldData: item, newData: request, ct);
+                await renderConfigInvalidator.InvalidateSkpdAsync(menuSkpdId, ct);
 
                 return Results.Ok(new { status = "success", message = "Menu item berhasil diperbarui." });
             }
@@ -341,6 +353,7 @@ public static class MenuEndpoints
             ClaimsPrincipal   user,
             IMenuService      service,
             IAuditService     auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext       httpContext,
             CancellationToken ct) =>
         {
@@ -362,6 +375,7 @@ public static class MenuEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_MENU_ITEM", "menu.item.delete", "menu_items", id,
                 "success", "deleted", oldData: item, newData: null, ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(menuSkpdId, ct);
 
             return Results.Ok(new
             {

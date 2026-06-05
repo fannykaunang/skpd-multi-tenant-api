@@ -83,6 +83,7 @@ public static class SkpdEndpoints
             HttpContext httpContext,
             ISkpdService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             var existing = await service.GetByIdAsync(id, cancellationToken);
@@ -96,6 +97,7 @@ public static class SkpdEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_SKPD", "skpd.update", "skpd", id,
                 "success", "updated", oldData: existing, newData: request, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(id, cancellationToken);
             return Results.Ok(new
             {
                 status = "success",
@@ -110,6 +112,7 @@ public static class SkpdEndpoints
             HttpContext httpContext,
             ISkpdService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             var existing = await service.GetByIdAsync(id, cancellationToken);
@@ -123,6 +126,7 @@ public static class SkpdEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_SKPD", "skpd.delete", "skpd", id,
                 "success", "deleted", oldData: existing, newData: null, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(id, cancellationToken);
             return Results.Ok(new
             {
                 status = "success",

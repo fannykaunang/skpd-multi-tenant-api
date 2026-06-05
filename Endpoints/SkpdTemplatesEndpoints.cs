@@ -63,6 +63,7 @@ public static class SkpdTemplatesEndpoints
             HttpContext httpContext,
             ISkpdTemplatesService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (request.TemplateId <= 0)
@@ -85,6 +86,7 @@ public static class SkpdTemplatesEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPSERT_SKPD_TEMPLATES", "skpd.templates.upsert", "skpd_templates", updated.Id,
                 "success", "updated", oldData: oldData, newData: updated, ct: ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(effectiveSkpdId.Value, ct);
 
             return Results.Ok(new
             {

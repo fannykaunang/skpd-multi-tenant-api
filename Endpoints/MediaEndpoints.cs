@@ -45,6 +45,7 @@ public static class MediaEndpoints
             IWebHostEnvironment env,
             IMediaService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext httpContext,
             CancellationToken ct) =>
         {
@@ -158,6 +159,8 @@ public static class MediaEndpoints
                 oldData: null,
                 newData: new { skpdId, slug, uploadedCount = results.Count, errorCount = errors.Count },
                 ct);
+            if (results.Count > 0)
+                await renderConfigInvalidator.InvalidateSkpdAsync(skpdId, ct);
 
             return Results.Ok(new
             {
@@ -177,6 +180,7 @@ public static class MediaEndpoints
             IWebHostEnvironment env,
             IMediaService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext httpContext,
             CancellationToken ct) =>
         {
@@ -213,6 +217,7 @@ public static class MediaEndpoints
                 "DELETE_MEDIA", "media.delete", "media", id,
                 "success", "deleted",
                 oldData: existing, newData: null, ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, ct);
 
             return Results.Ok(new { status = "success", message = "Media berhasil dihapus." });
         }).RequireAuthorization("CanDeleteMedia");

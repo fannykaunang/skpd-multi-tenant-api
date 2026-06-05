@@ -78,6 +78,7 @@ public static class CategoryEndpoints
             HttpContext httpContext,
             ICategoryService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             var canSelectSkpd = user.IsSuperAdmin();
@@ -95,6 +96,7 @@ public static class CategoryEndpoints
             await auditService.LogAsync(user, httpContext,
                 "CREATE_CATEGORY", "category.create", "category", created.Id,
                 "success", "created", oldData: null, newData: created, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(created.SkpdId, cancellationToken);
             return Results.Created($"/api/v1/categories/{created.Id}", created);
         }).RequireAuthorization("CanCreateCategory");
 
@@ -106,6 +108,7 @@ public static class CategoryEndpoints
             HttpContext httpContext,
             ICategoryService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             // Fetch existing untuk audit (sekaligus dipakai untuk SKPD scope check)
@@ -131,6 +134,7 @@ public static class CategoryEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_CATEGORY", "category.update", "category", id,
                 "success", "updated", oldData: existing, newData: request, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, cancellationToken);
             return Results.NoContent();
         }).RequireAuthorization("CanEditCategory");
 
@@ -141,6 +145,7 @@ public static class CategoryEndpoints
             HttpContext httpContext,
             ICategoryService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             // Fetch existing untuk audit (sekaligus dipakai untuk SKPD scope check)
@@ -166,6 +171,7 @@ public static class CategoryEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_CATEGORY", "category.delete", "category", id,
                 "success", "deleted", oldData: existing, newData: null, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, cancellationToken);
             return Results.NoContent();
         }).RequireAuthorization("CanDeleteCategory");
 

@@ -29,6 +29,7 @@ public static class SettingsEndpoints
             ClaimsPrincipal user,
             ISettingsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             HttpContext httpContext,
             CancellationToken ct) =>
         {
@@ -47,6 +48,7 @@ public static class SettingsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_SETTINGS", "settings.update", "settings", 1,
                 "success", "updated", oldData: oldSettings, newData: request, ct: ct);
+            await renderConfigInvalidator.InvalidateAllAsync(ct);
 
             return Results.Ok(new { message = "Pengaturan berhasil disimpan." });
         }).RequireAuthorization("CanManageSettings");

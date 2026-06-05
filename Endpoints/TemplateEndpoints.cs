@@ -28,6 +28,7 @@ public static class TemplateEndpoints
             HttpContext httpContext,
             ITemplateService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             try
@@ -36,6 +37,7 @@ public static class TemplateEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "CREATE_TEMPLATE", "templates.create", "templates", created.Id,
                     "success", "created", oldData: null, newData: created, cancellationToken);
+                await renderConfigInvalidator.InvalidateTemplateAsync(created.Id, cancellationToken);
                 return Results.Created($"/api/v1/templates/{created.Id}", new
                 {
                     status = "success",
@@ -56,6 +58,7 @@ public static class TemplateEndpoints
             HttpContext httpContext,
             ITemplateService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             try
@@ -67,6 +70,7 @@ public static class TemplateEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "UPDATE_TEMPLATE", "templates.update", "templates", id,
                     "success", "updated", oldData: oldData, newData: updated, cancellationToken);
+                await renderConfigInvalidator.InvalidateTemplateAsync(id, cancellationToken);
                 return Results.Ok(new
                 {
                     status = "success",
@@ -86,6 +90,7 @@ public static class TemplateEndpoints
             HttpContext httpContext,
             ITemplateService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             try
@@ -97,6 +102,7 @@ public static class TemplateEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "DELETE_TEMPLATE", "templates.delete", "templates", id,
                     "success", "deleted", oldData: oldData, newData: null, cancellationToken);
+                await renderConfigInvalidator.InvalidateTemplateAsync(id, cancellationToken);
                 return Results.Ok(new
                 {
                     status = "success",

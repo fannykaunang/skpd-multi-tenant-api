@@ -99,6 +99,7 @@ public static class BeritaEndpoints
             ITagService tagService,
             IAuditService auditService,
             INotificationService notificationService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
@@ -168,6 +169,7 @@ public static class BeritaEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "CREATE_BERITA", "berita.create", "berita", created.Id,
                     "success", "created", oldData: null, newData: created, cancellationToken);
+                await renderConfigInvalidator.InvalidateSkpdAsync(created.SkpdId, cancellationToken);
                 return Results.Created($"/api/v1/berita/{created.Id}", new
                 {
                     status = "success",
@@ -192,6 +194,7 @@ public static class BeritaEndpoints
             ITagService tagService,
             IAuditService auditService,
             INotificationService notificationService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             ILoggerFactory loggerFactory,
             CancellationToken cancellationToken) =>
         {
@@ -302,6 +305,7 @@ public static class BeritaEndpoints
                 await auditService.LogAsync(user, httpContext,
                     "UPDATE_BERITA", "berita.update", "berita", id,
                     "success", "updated", oldData: existing, newData: request, cancellationToken);
+                await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, cancellationToken);
                 return Results.Ok(new
                 {
                     status = "success",
@@ -323,6 +327,7 @@ public static class BeritaEndpoints
             HttpContext httpContext,
             IBeritaService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             // Fetch existing untuk audit (sekaligus dipakai untuk SKPD scope check)
@@ -353,6 +358,7 @@ public static class BeritaEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_BERITA", "berita.delete", "berita", id,
                 "success", "deleted", oldData: existing, newData: null, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, cancellationToken);
             return Results.Ok(new
             {
                 status = "success",

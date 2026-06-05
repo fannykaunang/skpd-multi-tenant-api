@@ -96,6 +96,7 @@ public static class PageEndpoints
             HttpContext httpContext,
             IPageService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             var userIdStr = user.FindFirst(ClaimTypes.NameIdentifier)?.Value;
@@ -125,6 +126,7 @@ public static class PageEndpoints
             await auditService.LogAsync(user, httpContext,
                 "CREATE_PAGE", "page.create", "pages", created.Id,
                 "success", "created", oldData: null, newData: created, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(created.SkpdId, cancellationToken);
 
             return Results.Created($"/api/v1/pages/{created.Id}", new
             {
@@ -142,6 +144,7 @@ public static class PageEndpoints
             HttpContext httpContext,
             IPageService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             var existing = await service.GetByIdAsync(id, cancellationToken);
@@ -169,6 +172,7 @@ public static class PageEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_PAGE", "page.update", "pages", id,
                 "success", "updated", oldData: existing, newData: request, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, cancellationToken);
 
             return Results.Ok(new
             {
@@ -184,6 +188,7 @@ public static class PageEndpoints
             HttpContext httpContext,
             IPageService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
             var existing = await service.GetByIdAsync(id, cancellationToken);
@@ -203,6 +208,7 @@ public static class PageEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_PAGE", "page.delete", "pages", id,
                 "success", "deleted", oldData: existing, newData: null, cancellationToken);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, cancellationToken);
 
             return Results.Ok(new
             {

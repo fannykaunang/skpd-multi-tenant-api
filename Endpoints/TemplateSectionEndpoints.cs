@@ -15,7 +15,10 @@ public static class TemplateSectionEndpoints
             CancellationToken ct) =>
         {
             var items = await service.GetAllByTemplateIdAsync(templateId, ct);
-            var sorted = items.OrderBy(s => s.DefaultOrder).ThenBy(s => s.Id);
+            var sorted = items
+                .Where(s => s.HasSectionDefinition && s.IsDefinitionActive == true)
+                .OrderBy(s => s.DefaultOrder)
+                .ThenBy(s => s.Id);
             return Results.Ok(sorted);
         })
         .WithTags("Template Sections")
@@ -56,6 +59,7 @@ public static class TemplateSectionEndpoints
             HttpContext httpContext,
             ITemplateSectionService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.SectionCode))
@@ -66,11 +70,20 @@ public static class TemplateSectionEndpoints
 
             request.SectionCode = request.SectionCode.Trim();
 
-            var created = await service.CreateAsync(request, ct);
+            TemplateSection created;
+            try
+            {
+                created = await service.CreateAsync(request, ct);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { status = "error", message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "CREATE_TEMPLATE_SECTION", "template.sections.create", "template_sections", created.Id,
                 "success", "created", oldData: null, newData: created, ct: ct);
+            await renderConfigInvalidator.InvalidateTemplateAsync(created.TemplateId, ct);
 
             return Results.Created($"/api/v1/template-sections/{created.Id}", new
             {
@@ -88,6 +101,7 @@ public static class TemplateSectionEndpoints
             HttpContext httpContext,
             ITemplateSectionService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.SectionCode))
@@ -99,7 +113,15 @@ public static class TemplateSectionEndpoints
 
             request.SectionCode = request.SectionCode.Trim();
 
-            var updated = await service.UpdateAsync(id, request, ct);
+            bool updated;
+            try
+            {
+                updated = await service.UpdateAsync(id, request, ct);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { status = "error", message = ex.Message });
+            }
             if (!updated)
                 return Results.NotFound(new { message = "Section tidak ditemukan." });
 
@@ -107,6 +129,7 @@ public static class TemplateSectionEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_TEMPLATE_SECTION", "template.sections.update", "template_sections", id,
                 "success", "updated", oldData: existing, newData: newData, ct: ct);
+            await renderConfigInvalidator.InvalidateTemplateAsync(existing.TemplateId, ct);
 
             return Results.Ok(new { status = "success", message = "Section berhasil diperbarui." });
         });
@@ -118,6 +141,7 @@ public static class TemplateSectionEndpoints
             HttpContext httpContext,
             ITemplateSectionService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             var existing = await service.GetByIdAsync(id, ct);
@@ -131,6 +155,7 @@ public static class TemplateSectionEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_TEMPLATE_SECTION", "template.sections.delete", "template_sections", id,
                 "success", "deleted", oldData: existing, newData: null, ct: ct);
+            await renderConfigInvalidator.InvalidateTemplateAsync(existing.TemplateId, ct);
 
             return Results.Ok(new { status = "success", message = "Section berhasil dihapus." });
         });
@@ -143,6 +168,7 @@ public static class TemplateSectionEndpoints
             HttpContext httpContext,
             ITemplateSectionService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (request.SectionIds.Length == 0)
@@ -156,6 +182,7 @@ public static class TemplateSectionEndpoints
             await auditService.LogAsync(user, httpContext,
                 "REORDER_TEMPLATE_SECTIONS", "template.sections.reorder", "template_sections", null,
                 "success", "reordered", oldData: null, newData: new { templateId, request.SectionIds }, ct: ct);
+            await renderConfigInvalidator.InvalidateTemplateAsync(templateId, ct);
 
             return Results.Ok(new { status = "success", message = "Urutan section berhasil disimpan." });
         });

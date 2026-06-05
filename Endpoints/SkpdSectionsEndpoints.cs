@@ -34,6 +34,7 @@ public static class SkpdSectionsEndpoints
             HttpContext httpContext,
             ISkpdSectionsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.SectionCode))
@@ -44,11 +45,20 @@ public static class SkpdSectionsEndpoints
                 return Results.Forbid();
 
             request.SectionCode = request.SectionCode.Trim();
-            var created = await service.CreateAsync(effectiveSkpdId.Value, request, ct);
+            SkpdSection created;
+            try
+            {
+                created = await service.CreateAsync(effectiveSkpdId.Value, request, ct);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { status = "error", message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "CREATE_SKPD_SECTION", "skpd.sections.create", "skpd_sections", created.Id,
                 "success", "created", oldData: null, newData: created, ct: ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(effectiveSkpdId.Value, ct);
 
             return Results.Created($"/api/v1/skpd-sections/{created.Id}", new
             {
@@ -81,6 +91,7 @@ public static class SkpdSectionsEndpoints
             HttpContext httpContext,
             ISkpdSectionsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (string.IsNullOrWhiteSpace(request.SectionCode))
@@ -94,7 +105,15 @@ public static class SkpdSectionsEndpoints
                 return Results.Forbid();
 
             request.SectionCode = request.SectionCode.Trim();
-            var updated = await service.UpdateAsync(id, request, ct);
+            bool updated;
+            try
+            {
+                updated = await service.UpdateAsync(id, request, ct);
+            }
+            catch (InvalidOperationException ex)
+            {
+                return Results.BadRequest(new { status = "error", message = ex.Message });
+            }
             if (!updated)
                 return Results.NotFound(new { message = "Section tidak ditemukan." });
 
@@ -102,6 +121,7 @@ public static class SkpdSectionsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_SKPD_SECTION", "skpd.sections.update", "skpd_sections", id,
                 "success", "updated", oldData: existing, newData: newData, ct: ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, ct);
 
             return Results.Ok(new { status = "success", message = "Section berhasil diperbarui." });
         });
@@ -112,6 +132,7 @@ public static class SkpdSectionsEndpoints
             HttpContext httpContext,
             ISkpdSectionsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             var existing = await service.GetByIdAsync(id, ct);
@@ -128,6 +149,7 @@ public static class SkpdSectionsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "DELETE_SKPD_SECTION", "skpd.sections.delete", "skpd_sections", id,
                 "success", "deleted", oldData: existing, newData: null, ct: ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(existing.SkpdId, ct);
 
             return Results.Ok(new { status = "success", message = "Section berhasil dihapus." });
         });
@@ -140,6 +162,7 @@ public static class SkpdSectionsEndpoints
             HttpContext httpContext,
             ISkpdSectionsService service,
             IAuditService auditService,
+            IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
             if (request.SectionIds.Count == 0)
@@ -156,6 +179,7 @@ public static class SkpdSectionsEndpoints
             await auditService.LogAsync(user, httpContext,
                 "REORDER_SKPD_SECTIONS", "skpd.sections.reorder", "skpd_sections", null,
                 "success", "reordered", oldData: null, newData: new { effectiveSkpdId, request.SectionIds }, ct: ct);
+            await renderConfigInvalidator.InvalidateSkpdAsync(effectiveSkpdId.Value, ct);
 
             return Results.Ok(new { status = "success", message = "Urutan section berhasil diperbarui." });
         });

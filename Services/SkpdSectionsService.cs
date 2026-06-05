@@ -1,5 +1,7 @@
 using System.Data;
 using System.Text.Json;
+using System.Text.RegularExpressions;
+using MySqlConnector;
 using skpd_multi_tenant_api.Models;
 
 namespace skpd_multi_tenant_api.Services;
@@ -16,6 +18,16 @@ public interface ISkpdSectionsService
 
 public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactory) : ISkpdSectionsService
 {
+    private static readonly Regex ConfigKeyRegex = new("^[A-Za-z][A-Za-z0-9_]*$", RegexOptions.Compiled);
+    private static readonly HashSet<string> SupportedConfigFieldTypes = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "text",
+        "number",
+        "boolean",
+        "select",
+        "textarea"
+    };
+
     public async Task<IReadOnlyList<SkpdSection>> GetAllAsync(int skpdId, CancellationToken ct = default)
     {
         var items = new List<SkpdSection>();
@@ -58,6 +70,9 @@ public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactor
     public async Task<SkpdSection> CreateAsync(int skpdId, CreateSkpdSectionRequest request, CancellationToken ct = default)
     {
         await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+        var contract = await GetDefinitionContractAsync(conn, request.SectionCode, requireActive: true, ct);
+        var normalizedContentData = NormalizeContentData(contract, request.ContentData);
+
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             INSERT INTO skpd_sections (skpd_id, section_code, section_type, is_enabled, sort_order, custom_title, content_data)
@@ -69,9 +84,7 @@ public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactor
         cmd.Parameters.AddWithValue("@isEnabled", request.IsEnabled ? 1 : 0);
         cmd.Parameters.AddWithValue("@sortOrder", request.SortOrder);
         cmd.Parameters.AddWithValue("@customTitle", (object?)request.CustomTitle?.Trim() ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@contentData", request.ContentData.HasValue
-            ? JsonSerializer.Serialize(request.ContentData.Value)
-            : DBNull.Value);
+        cmd.Parameters.AddWithValue("@contentData", SerializeContentData(normalizedContentData));
 
         var insertedId = Convert.ToInt32(await cmd.ExecuteScalarAsync(ct));
         var item = await GetByIdAsync(insertedId, ct);
@@ -81,6 +94,17 @@ public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactor
     public async Task<bool> UpdateAsync(int id, UpdateSkpdSectionRequest request, CancellationToken ct = default)
     {
         await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+        var existingSectionCode = await GetExistingSectionCodeAsync(conn, id, ct);
+        if (existingSectionCode is null)
+            return false;
+
+        var isSameSectionCode = string.Equals(
+            existingSectionCode,
+            request.SectionCode.Trim(),
+            StringComparison.OrdinalIgnoreCase);
+        var contract = await GetDefinitionContractAsync(conn, request.SectionCode, requireActive: !isSameSectionCode, ct);
+        var normalizedContentData = NormalizeContentData(contract, request.ContentData);
+
         await using var cmd = conn.CreateCommand();
         cmd.CommandText = @"
             UPDATE skpd_sections
@@ -97,9 +121,7 @@ public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactor
         cmd.Parameters.AddWithValue("@isEnabled", request.IsEnabled ? 1 : 0);
         cmd.Parameters.AddWithValue("@sortOrder", request.SortOrder);
         cmd.Parameters.AddWithValue("@customTitle", (object?)request.CustomTitle?.Trim() ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@contentData", request.ContentData.HasValue
-            ? JsonSerializer.Serialize(request.ContentData.Value)
-            : DBNull.Value);
+        cmd.Parameters.AddWithValue("@contentData", SerializeContentData(normalizedContentData));
 
         var affected = await cmd.ExecuteNonQueryAsync(ct);
         return affected > 0;
@@ -184,5 +206,325 @@ public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactor
             CustomTitle = reader.IsDBNull(reader.GetOrdinal("custom_title"))  ? null         : reader.GetString("custom_title"),
             ContentData = reader.IsDBNull(reader.GetOrdinal("content_data"))  ? null         : JsonSerializer.Deserialize<JsonElement?>(reader.GetString("content_data")),
         };
+    }
+
+    private static async Task<string?> GetExistingSectionCodeAsync(
+        MySqlConnection conn,
+        int id,
+        CancellationToken ct)
+    {
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT section_code
+            FROM skpd_sections
+            WHERE id = @id
+            LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("@id", id);
+
+        var raw = await cmd.ExecuteScalarAsync(ct);
+        return raw is null or DBNull ? null : Convert.ToString(raw);
+    }
+
+    private static async Task<SectionDefinitionContract> GetDefinitionContractAsync(
+        MySqlConnection conn,
+        string sectionCode,
+        bool requireActive,
+        CancellationToken ct)
+    {
+        var trimmedCode = sectionCode.Trim();
+        if (string.IsNullOrWhiteSpace(trimmedCode))
+            throw new InvalidOperationException("sectionCode wajib diisi.");
+
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = """
+            SELECT section_code, display_name, config_schema, is_active
+            FROM section_definitions
+            WHERE section_code = @sectionCode
+            LIMIT 1
+            """;
+        cmd.Parameters.AddWithValue("@sectionCode", trimmedCode);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        if (!await reader.ReadAsync(ct))
+            throw new InvalidOperationException($"Definisi section '{trimmedCode}' tidak ditemukan.");
+
+        var isActive = reader.GetBoolean(reader.GetOrdinal("is_active"));
+        if (requireActive && !isActive)
+            throw new InvalidOperationException($"Definisi section '{trimmedCode}' tidak aktif.");
+
+        JsonElement? configSchema = null;
+        if (!reader.IsDBNull(reader.GetOrdinal("config_schema")))
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(reader.GetString(reader.GetOrdinal("config_schema")));
+                configSchema = document.RootElement.Clone();
+            }
+            catch (JsonException)
+            {
+                throw new InvalidOperationException(
+                    $"Config schema untuk section '{trimmedCode}' tidak valid.");
+            }
+        }
+
+        var contract = new SectionDefinitionContract
+        {
+            SectionCode = reader.GetString(reader.GetOrdinal("section_code")),
+            DisplayName = reader.GetString(reader.GetOrdinal("display_name")),
+            ConfigSchema = configSchema,
+            IsActive = isActive
+        };
+
+        ValidateDefinitionSchema(contract);
+        return contract;
+    }
+
+    private static JsonElement? NormalizeContentData(
+        SectionDefinitionContract contract,
+        JsonElement? contentData)
+    {
+        var fields = GetConfigFields(contract.ConfigSchema);
+        if (fields.Count == 0)
+            return contentData;
+
+        var source = contentData is { ValueKind: JsonValueKind.Object } value
+            ? value
+            : default(JsonElement?);
+        var normalized = new Dictionary<string, object?>(StringComparer.Ordinal);
+
+        foreach (var field in fields)
+        {
+            JsonElement rawValue = default;
+            var hasValue = source.HasValue
+                           && source.Value.TryGetProperty(field.Key, out rawValue)
+                           && !IsEmpty(rawValue);
+
+            object? normalizedValue = null;
+            if (hasValue)
+            {
+                normalizedValue = NormalizeFieldValue(field, rawValue);
+            }
+            else if (field.DefaultValue.HasValue && !IsEmpty(field.DefaultValue.Value))
+            {
+                normalizedValue = NormalizeFieldValue(field, field.DefaultValue.Value);
+            }
+            else if (field.Required)
+            {
+                throw new InvalidOperationException($"{field.Label} wajib diisi.");
+            }
+
+            if (normalizedValue is not null)
+                normalized[field.Key] = normalizedValue;
+        }
+
+        if (normalized.Count == 0)
+            return null;
+
+        return JsonSerializer.SerializeToElement(normalized);
+    }
+
+    private static object? NormalizeFieldValue(ConfigFieldDefinition field, JsonElement rawValue)
+    {
+        return field.Type switch
+        {
+            "number" => NormalizeNumber(field, rawValue),
+            "boolean" => NormalizeBoolean(field, rawValue),
+            "select" => NormalizeSelect(field, rawValue),
+            "text" or "textarea" => NormalizeString(field, rawValue),
+            _ => throw new InvalidOperationException($"Type config '{field.Type}' tidak didukung.")
+        };
+    }
+
+    private static object NormalizeNumber(ConfigFieldDefinition field, JsonElement rawValue)
+    {
+        if (rawValue.ValueKind == JsonValueKind.Number && rawValue.TryGetDecimal(out var number))
+            return number;
+
+        if (rawValue.ValueKind == JsonValueKind.String
+            && decimal.TryParse(rawValue.GetString(), out number))
+        {
+            return number;
+        }
+
+        throw new InvalidOperationException($"{field.Label} harus berupa angka.");
+    }
+
+    private static object NormalizeBoolean(ConfigFieldDefinition field, JsonElement rawValue)
+    {
+        if (rawValue.ValueKind == JsonValueKind.True)
+            return true;
+        if (rawValue.ValueKind == JsonValueKind.False)
+            return false;
+
+        if (rawValue.ValueKind == JsonValueKind.String
+            && bool.TryParse(rawValue.GetString(), out var value))
+        {
+            return value;
+        }
+
+        throw new InvalidOperationException($"{field.Label} harus berupa pilihan aktif/nonaktif.");
+    }
+
+    private static object NormalizeSelect(ConfigFieldDefinition field, JsonElement rawValue)
+    {
+        var value = NormalizeString(field, rawValue);
+        if (field.Options.Count > 0 && !field.Options.Contains(value))
+            throw new InvalidOperationException($"{field.Label} harus dipilih dari opsi yang tersedia.");
+
+        return value;
+    }
+
+    private static string NormalizeString(ConfigFieldDefinition field, JsonElement rawValue)
+    {
+        if (rawValue.ValueKind == JsonValueKind.String)
+            return rawValue.GetString()?.Trim() ?? string.Empty;
+
+        if (rawValue.ValueKind == JsonValueKind.Number
+            || rawValue.ValueKind == JsonValueKind.True
+            || rawValue.ValueKind == JsonValueKind.False)
+        {
+            return rawValue.ToString();
+        }
+
+        throw new InvalidOperationException($"{field.Label} harus berupa teks.");
+    }
+
+    private static void ValidateDefinitionSchema(SectionDefinitionContract contract)
+    {
+        var schema = contract.ConfigSchema;
+        if (!schema.HasValue || schema.Value.ValueKind == JsonValueKind.Null)
+            return;
+
+        if (schema.Value.ValueKind != JsonValueKind.Object
+            || !schema.Value.TryGetProperty("version", out var version)
+            || version.ValueKind != JsonValueKind.Number
+            || !version.TryGetInt32(out var versionNumber)
+            || versionNumber != 1
+            || !schema.Value.TryGetProperty("fields", out var fields)
+            || fields.ValueKind != JsonValueKind.Array)
+        {
+            throw new InvalidOperationException(
+                $"Config schema untuk section '{contract.SectionCode}' belum memakai format builder.");
+        }
+
+        _ = GetConfigFields(schema);
+    }
+
+    private static IReadOnlyList<ConfigFieldDefinition> GetConfigFields(JsonElement? schema)
+    {
+        if (!schema.HasValue || schema.Value.ValueKind == JsonValueKind.Null)
+            return [];
+
+        if (schema.Value.ValueKind != JsonValueKind.Object
+            || !schema.Value.TryGetProperty("fields", out var fields)
+            || fields.ValueKind != JsonValueKind.Array)
+        {
+            return [];
+        }
+
+        var definitions = new List<ConfigFieldDefinition>();
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+
+        foreach (var field in fields.EnumerateArray())
+        {
+            if (field.ValueKind != JsonValueKind.Object)
+                throw new InvalidOperationException("Setiap field config harus berupa object.");
+
+            var key = ReadRequiredString(field, "key", "Key config wajib diisi.");
+            var label = ReadRequiredString(field, "label", $"Label untuk config '{key}' wajib diisi.");
+            var type = ReadRequiredString(field, "type", $"Type untuk config '{key}' wajib diisi.").ToLowerInvariant();
+
+            if (!ConfigKeyRegex.IsMatch(key))
+                throw new InvalidOperationException(
+                    "Key config harus diawali huruf dan hanya berisi huruf, angka, atau underscore.");
+            if (!keys.Add(key))
+                throw new InvalidOperationException($"Key config '{key}' duplikat.");
+            if (!SupportedConfigFieldTypes.Contains(type))
+                throw new InvalidOperationException($"Type untuk config '{key}' tidak valid.");
+
+            if (!field.TryGetProperty("required", out var requiredElement)
+                || requiredElement.ValueKind is not (JsonValueKind.True or JsonValueKind.False))
+            {
+                throw new InvalidOperationException($"Required untuk config '{key}' harus boolean.");
+            }
+
+            var required = requiredElement.GetBoolean();
+
+            var options = new List<string>();
+            if (field.TryGetProperty("options", out var optionsElement)
+                && optionsElement.ValueKind == JsonValueKind.Array)
+            {
+                foreach (var option in optionsElement.EnumerateArray())
+                {
+                    if (option.ValueKind == JsonValueKind.String)
+                    {
+                        var optionValue = option.GetString()?.Trim();
+                        if (!string.IsNullOrWhiteSpace(optionValue))
+                            options.Add(optionValue);
+                    }
+                }
+            }
+
+            if (type == "select" && options.Count == 0)
+                throw new InvalidOperationException($"Options untuk config '{key}' wajib diisi.");
+
+            definitions.Add(new ConfigFieldDefinition
+            {
+                Key = key,
+                Label = label,
+                Type = type,
+                Required = required,
+                DefaultValue = field.TryGetProperty("defaultValue", out var defaultValue)
+                    ? defaultValue.Clone()
+                    : null,
+                Options = options
+            });
+        }
+
+        return definitions;
+    }
+
+    private static string ReadRequiredString(JsonElement source, string propertyName, string errorMessage)
+    {
+        if (!source.TryGetProperty(propertyName, out var value)
+            || value.ValueKind != JsonValueKind.String
+            || string.IsNullOrWhiteSpace(value.GetString()))
+        {
+            throw new InvalidOperationException(errorMessage);
+        }
+
+        return value.GetString()!.Trim();
+    }
+
+    private static bool IsEmpty(JsonElement value)
+    {
+        return value.ValueKind is JsonValueKind.Null or JsonValueKind.Undefined
+               || (value.ValueKind == JsonValueKind.String && string.IsNullOrWhiteSpace(value.GetString()));
+    }
+
+    private static object SerializeContentData(JsonElement? contentData)
+    {
+        return contentData.HasValue
+            ? JsonSerializer.Serialize(contentData.Value)
+            : DBNull.Value;
+    }
+
+    private sealed class SectionDefinitionContract
+    {
+        public string SectionCode { get; set; } = string.Empty;
+        public string DisplayName { get; set; } = string.Empty;
+        public JsonElement? ConfigSchema { get; set; }
+        public bool IsActive { get; set; }
+    }
+
+    private sealed class ConfigFieldDefinition
+    {
+        public string Key { get; set; } = string.Empty;
+        public string Label { get; set; } = string.Empty;
+        public string Type { get; set; } = "text";
+        public bool Required { get; set; }
+        public JsonElement? DefaultValue { get; set; }
+        public List<string> Options { get; set; } = [];
     }
 }

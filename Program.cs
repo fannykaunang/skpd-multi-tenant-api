@@ -251,10 +251,16 @@ builder.Services.AddAuthorization(options =>
         policy.RequireAssertion(ctx =>
             ctx.User.FindAll("permission").Any(c => c.Value == "manage_settings" || c.Value == "manage_all")));
 
-    options.AddPolicy("CanManageSkpdSections", policy =>
+    options.AddPolicy("CanManageSkpdHero", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.FindAll("permission").Any(c =>
                 c.Value == "manage_skpd_hero_settings" ||
+                c.Value == "manage_skpd_sections" ||
+                c.Value == "manage_all")));
+
+    options.AddPolicy("CanManageSkpdSections", policy =>
+        policy.RequireAssertion(ctx =>
+            ctx.User.FindAll("permission").Any(c =>
                 c.Value == "manage_skpd_sections" ||
                 c.Value == "manage_all")));
 
@@ -270,6 +276,19 @@ builder.Services.AddAuthorization(options =>
                 c.Value == "manage_templates" ||
                 c.Value == "manage_all")));
 
+    options.AddPolicy("CanViewSectionDefinitions", policy =>
+        policy.RequireAssertion(ctx =>
+            ctx.User.FindAll("permission").Any(c =>
+                c.Value == "manage_skpd_sections" ||
+                c.Value == "manage_templates" ||
+                c.Value == "manage_all")));
+
+    options.AddPolicy("CanManageSectionDefinitions", policy =>
+        policy.RequireAssertion(ctx =>
+            ctx.User.FindAll("permission").Any(c =>
+                c.Value == "manage_templates" ||
+                c.Value == "manage_all")));
+
     options.AddPolicy("CanManageSkpdWidgets", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.FindAll("permission").Any(c =>
@@ -279,6 +298,7 @@ builder.Services.AddAuthorization(options =>
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddEndpointsApiExplorer();
 builder.Services.AddSwaggerGen();
+builder.Services.AddMemoryCache();
 
 builder.Services.AddScoped<IMySqlConnectionFactory, MySqlConnectionFactory>();
 builder.Services.AddScoped<ISkpdService, SkpdService>();
@@ -307,6 +327,10 @@ builder.Services.AddScoped<ITemplateSectionService, TemplateSectionService>();
 builder.Services.AddScoped<ILoginAttemptIpService, LoginAttemptIpService>();
 builder.Services.AddScoped<IPageService, PageService>();
 builder.Services.AddScoped<ISettingHeroSlideService, SettingHeroSlideService>();
+builder.Services.AddSingleton<IPublicRenderConfigCache, PublicRenderConfigCache>();
+builder.Services.AddScoped<IPublicRenderConfigService, PublicRenderConfigService>();
+builder.Services.AddScoped<IPublicRenderConfigInvalidator, PublicRenderConfigInvalidator>();
+builder.Services.AddScoped<ISectionDefinitionService, SectionDefinitionService>();
 
 var app = builder.Build();
 
@@ -351,5 +375,7 @@ app.MapTemplateSectionEndpoints();
 app.MapLoginAttemptIpEndpoints();
 app.MapPageEndpoints();
 app.MapSettingHeroSlideEndpoints();
+app.MapPublicRenderConfigEndpoints();
+app.MapSectionDefinitionEndpoints();
 
 app.Run();
