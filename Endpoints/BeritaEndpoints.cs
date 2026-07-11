@@ -10,23 +10,105 @@ public static class BeritaEndpoints
 {
     public static IEndpointRouteBuilder MapBeritaEndpoints(this IEndpointRouteBuilder app)
     {
+        var publicGroup = app.MapGroup("/api/v1/public/berita")
+            .WithTags("Public Berita")
+            .RequireRateLimiting("PublicPolicy")
+            .AllowAnonymous();
+
+        publicGroup.MapGet("/", async (
+            string host,
+            int? categoryId,
+            int page,
+            int pageSize,
+            ITenantResolver tenantResolver,
+            IBeritaService service,
+            CancellationToken cancellationToken) =>
+        {
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            page = Math.Max(page, 1);
+            pageSize = Math.Clamp(pageSize <= 0 ? 10 : pageSize, 1, 50);
+            var items = await service.GetPublishedAsync(
+                skpdId.Value, categoryId, page, pageSize, cancellationToken);
+            return Results.Ok(items);
+        });
+
+        publicGroup.MapGet("/slug/{slug}", async (
+            string slug,
+            string host,
+            ITenantResolver tenantResolver,
+            IBeritaService service,
+            CancellationToken cancellationToken) =>
+        {
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var item = await service.GetPublishedBySlugAsync(slug, skpdId.Value, cancellationToken);
+            return item is null ? Results.NotFound() : Results.Ok(item);
+        });
+
+        publicGroup.MapGet("/category/{categorySlug}", async (
+            string categorySlug,
+            string host,
+            int? page,
+            int? pageSize,
+            ITenantResolver tenantResolver,
+            IBeritaService service,
+            CancellationToken cancellationToken) =>
+        {
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var pageNumber = Math.Max(page ?? 1, 1);
+            var take = Math.Clamp(pageSize ?? 10, 1, 50);
+            var items = await service.GetByCategorySlugAsync(
+                skpdId.Value, categorySlug, pageNumber, take, cancellationToken);
+            return Results.Ok(items);
+        });
+
+        publicGroup.MapPost("/{id:long}/view", async (
+            long id,
+            string host,
+            ITenantResolver tenantResolver,
+            IBeritaService service,
+            CancellationToken cancellationToken) =>
+        {
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound();
+
+            var success = await service.IncrementPublishedViewCountAsync(id, skpdId.Value, cancellationToken);
+            return success ? Results.NoContent() : Results.NotFound();
+        });
+
         var group = app.MapGroup("/api/v1/berita")
             .WithTags("Berita")
             .RequireAuthorization();
 
-        // GET all berita dengan optional filters
+        // Protected admin list. Non-SuperAdmin is always scoped to JWT skpd_id.
         group.MapGet("/", async (
             int? skpdId,
             int? categoryId,
             string? status,
             int page,
             int pageSize,
+            ClaimsPrincipal user,
             IBeritaService service,
             CancellationToken cancellationToken) =>
         {
-            // Set default values
+            if (!user.IsSuperAdmin())
+            {
+                skpdId = user.GetSkpdId();
+                if (!skpdId.HasValue)
+                    return Results.Forbid();
+            }
+
             page = page > 0 ? page : 1;
-            pageSize = pageSize > 0 ? pageSize : 10;
+            pageSize = Math.Clamp(pageSize > 0 ? pageSize : 10, 1, 100);
 
             var queryParams = new BeritaQueryParams
             {
@@ -40,57 +122,63 @@ public static class BeritaEndpoints
             var items = await service.GetAllAsync(queryParams, cancellationToken);
             return Results.Ok(items);
         })
-        .RequireRateLimiting("PublicPolicy")
-        .AllowAnonymous(); // Terapkan rate limit untuk endpoint ini
+        .RequireAuthorization("CanViewBerita");
 
-        // GET berita by id
         group.MapGet("/{id:long}", async (
             long id,
+            ClaimsPrincipal user,
             IBeritaService service,
             CancellationToken cancellationToken) =>
         {
             var item = await service.GetByIdAsync(id, cancellationToken);
-            return item is null ? Results.NotFound() : Results.Ok(item);
+            if (item is null)
+                return Results.NotFound();
+            if (!user.CanAccessSkpd(item.SkpdId))
+                return Results.Forbid();
+            return Results.Ok(item);
         })
-        .AllowAnonymous(); // Terapkan rate limit untuk endpoint ini
+        .RequireAuthorization("CanViewBerita");
 
-        // GET berita by slug (untuk public tenant page)
         group.MapGet("/slug/{slug}", async (
             string slug,
             int skpdId,
+            ClaimsPrincipal user,
             IBeritaService service,
             CancellationToken cancellationToken) =>
         {
-            var item = await service.GetBySlugAsync(slug, skpdId, cancellationToken);
+            var effectiveSkpdId = user.IsSuperAdmin() ? skpdId : user.GetSkpdId();
+            if (!effectiveSkpdId.HasValue)
+                return Results.Forbid();
+            var item = await service.GetBySlugAsync(slug, effectiveSkpdId.Value, cancellationToken);
             return item is null ? Results.NotFound() : Results.Ok(item);
         })
-        .RequireRateLimiting("PublicPolicy")
-        .AllowAnonymous();
+        .RequireAuthorization("CanViewBerita");
 
-        // GET berita by category slug (untuk public)
         group.MapGet("/category/{skpdId:int}/{categorySlug}", async (
             int skpdId,
             string categorySlug,
             int? page,
             int? pageSize,
+            ClaimsPrincipal user,
             IBeritaService service,
             CancellationToken cancellationToken) =>
         {
-            // Set default values
+            var effectiveSkpdId = user.IsSuperAdmin() ? skpdId : user.GetSkpdId();
+            if (!effectiveSkpdId.HasValue)
+                return Results.Forbid();
+
             var pageNum = page ?? 1;
             var pageSizeNum = pageSize ?? 10;
-
-            // Ensure positive values
             pageNum = pageNum > 0 ? pageNum : 1;
-            pageSizeNum = pageSizeNum > 0 ? pageSizeNum : 10;
+            pageSizeNum = Math.Clamp(pageSizeNum > 0 ? pageSizeNum : 10, 1, 100);
 
-            var items = await service.GetByCategorySlugAsync(skpdId, categorySlug, pageNum, pageSizeNum, cancellationToken);
+            var items = await service.GetByCategorySlugAsync(
+                effectiveSkpdId.Value, categorySlug, pageNum, pageSizeNum, cancellationToken);
             return Results.Ok(items);
         })
-        .RequireRateLimiting("PublicPolicy")
-        .AllowAnonymous();
+        .RequireAuthorization("CanViewBerita");
 
-        // POST create berita - SuperAdmin/Admin: bebas, Operator SKPD: hanya di SKPD-nya + status draft/review
+        // POST create berita - hanya SuperAdmin lintas tenant; Admin/Operator dibatasi ke claim skpd_id.
         group.MapPost("/", async (
             [FromBody] CreateBeritaRequest request,
             ClaimsPrincipal user,
@@ -114,9 +202,8 @@ public static class BeritaEndpoints
                 return Results.Unauthorized();
             }
 
-            // Hanya SuperAdmin dan Admin yang boleh memilih SKPD bebas.
-            // Role lain (Editor/Operator) wajib menggunakan SKPD dari token.
-            var canSelectSkpd = user.IsSuperAdmin() || user.IsAdmin();
+            // Hanya SuperAdmin (manage_all) yang boleh memilih SKPD bebas.
+            var canSelectSkpd = user.IsSuperAdmin();
 
             if (!canSelectSkpd)
             {
@@ -156,7 +243,7 @@ public static class BeritaEndpoints
                             targetId.ToString(),
                             "Berita Baru Menunggu Tinjauan",
                             $"\"{created.Title}\" telah dibuat oleh {creatorName}.",
-                            $"/dashboard/berita/edit/{created.Id}",
+                            $"/admin/berita/edit/{created.Id}",
                             "info", cancellationToken);
                 }
                 catch (Exception ex)
@@ -184,7 +271,7 @@ public static class BeritaEndpoints
         })
         .RequireAuthorization("CanCreateBerita");
 
-        // PUT update berita - SuperAdmin: bebas, Operator SKPD: hanya berita di SKPD-nya atau miliknya
+        // PUT update berita - SuperAdmin lintas tenant; Admin/Operator hanya objek milik SKPD-nya.
         group.MapPut("/{id:long}", async (
             long id,
             [FromBody] UpdateBeritaRequest request,
@@ -215,9 +302,7 @@ public static class BeritaEndpoints
             if (!user.HasPermission("edit_berita"))
                 return Results.Forbid();
 
-            // Scope: SuperAdmin & Admin bisa edit berita mana saja
-            // Editor SKPD: hanya berita di SKPD-nya sendiri
-            if (!user.IsSuperAdmin() && !user.IsAdmin())
+            if (!user.IsSuperAdmin())
             {
                 var skpdId = user.GetSkpdId();
                 if (!skpdId.HasValue || existing.SkpdId != skpdId.Value)
@@ -262,7 +347,7 @@ public static class BeritaEndpoints
                                 existing.CreatedBy.Value.ToString(),
                                 "Berita Anda Telah Diterbitkan",
                                 $"\"{existing.Title}\" telah disetujui dan diterbitkan oleh {editorName}.",
-                                $"/dashboard/berita/edit/{id}",
+                                $"/admin/berita/edit/{id}",
                                 "success", cancellationToken);
 
                         // Notifikasi ke admin SKPD (manage_all + skpd_id = skpdId → bukan SuperAdmin)
@@ -276,7 +361,7 @@ public static class BeritaEndpoints
                                 adminId.ToString(),
                                 "Berita Diterbitkan",
                                 $"\"{existing.Title}\" telah diterbitkan oleh {editorName}.",
-                                $"/dashboard/berita/edit/{id}",
+                                $"/admin/berita/edit/{id}",
                                 "success", cancellationToken);
                     }
                     else
@@ -292,7 +377,7 @@ public static class BeritaEndpoints
                                 editorId.ToString(),
                                 "Berita Diperbarui",
                                 $"\"{existing.Title}\" telah diperbarui oleh {editorName}.",
-                                $"/dashboard/berita/edit/{id}",
+                                $"/admin/berita/edit/{id}",
                                 "info", cancellationToken);
                     }
                 }
@@ -320,7 +405,7 @@ public static class BeritaEndpoints
         })
         .RequireAuthorization();
 
-        // DELETE berita - SuperAdmin: bebas, Operator SKPD: hanya berita di SKPD-nya
+        // DELETE berita - SuperAdmin lintas tenant; Admin/Operator hanya objek milik SKPD-nya.
         group.MapDelete("/{id:long}", async (
             long id,
             ClaimsPrincipal user,
@@ -339,9 +424,7 @@ public static class BeritaEndpoints
             if (!user.HasPermission("delete_berita"))
                 return Results.Forbid();
 
-            // Scope: SuperAdmin & Admin bisa hapus berita mana saja
-            // yang lain: hanya berita di SKPD-nya sendiri
-            if (!user.IsSuperAdmin() && !user.IsAdmin())
+            if (!user.IsSuperAdmin())
             {
                 var skpdId = user.GetSkpdId();
                 if (!skpdId.HasValue || existing.SkpdId != skpdId.Value)
@@ -366,16 +449,6 @@ public static class BeritaEndpoints
                 data = new { id }
             });
         }).RequireAuthorization();
-
-        // POST increment view count - endpoint publik untuk tracking views
-        group.MapPost("/{id:long}/view", async (
-            long id,
-            IBeritaService service,
-            CancellationToken cancellationToken) =>
-        {
-            var success = await service.IncrementViewCountAsync(id, cancellationToken);
-            return success ? Results.NoContent() : Results.NotFound();
-        }).AllowAnonymous();
 
         return app;
     }

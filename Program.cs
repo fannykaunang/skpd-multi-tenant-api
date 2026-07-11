@@ -1,8 +1,10 @@
 using System.IdentityModel.Tokens.Jwt;
+using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
 using DotNetEnv;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
 using skpd_multi_tenant_api.Endpoints;
 using skpd_multi_tenant_api.Middleware;
@@ -13,8 +15,85 @@ Env.Load(".env.local");
 
 var builder = WebApplication.CreateBuilder(args);
 
+var isProduction = builder.Environment.IsProduction();
+var allowedHosts = builder.Configuration["AllowedHosts"];
+if (isProduction && (string.IsNullOrWhiteSpace(allowedHosts) || allowedHosts.Trim() == "*"))
+    throw new InvalidOperationException("AllowedHosts wajib berupa allowlist hostname exact pada production.");
+
+var configuredCors = builder.Configuration
+    .GetSection(AppCorsOptions.SectionName)
+    .Get<AppCorsOptions>() ?? new AppCorsOptions();
+var corsOrigins = configuredCors.AllowedOrigins;
+if (!isProduction && corsOrigins.Length == 0)
+    corsOrigins = ["http://localhost:3005", "https://localhost:3005"];
+corsOrigins = CorsOriginValidator.Validate(corsOrigins, isProduction);
+
+var reverseProxy = builder.Configuration
+    .GetSection(ReverseProxyOptions.SectionName)
+    .Get<ReverseProxyOptions>() ?? new ReverseProxyOptions();
+if (!isProduction && reverseProxy.KnownProxies.Length == 0 && reverseProxy.KnownNetworks.Length == 0)
+    reverseProxy.KnownProxies = ["127.0.0.1", "::1"];
+if (isProduction && reverseProxy.KnownProxies.Length == 0 && reverseProxy.KnownNetworks.Length == 0)
+    throw new InvalidOperationException("ReverseProxy:KnownProxies atau ReverseProxy:KnownNetworks wajib diisi pada production.");
+
+var mainOrigin = ExactOriginValidator.ValidateConfiguredOrigin(
+    builder.Configuration[$"{BrowserSecurityOptions.SectionName}:MainOrigin"]
+    ?? builder.Configuration["MAIN_ORIGIN"],
+    isProduction);
+var accessCookieName = isProduction ? "__Secure-skpd-access" : "skpd-access";
+var antiforgeryCookieName = isProduction ? "__Host-skpd-csrf" : "skpd-csrf";
+var configuredOtp = builder.Configuration.GetSection(OtpOptions.SectionName).Get<OtpOptions>() ?? new OtpOptions();
+if (!isProduction && string.IsNullOrWhiteSpace(configuredOtp.HashKey))
+    configuredOtp.HashKey = "development-only-otp-hash-key-change-me";
+if (configuredOtp.HashKey.Length < 32)
+    throw new InvalidOperationException("Otp:HashKey wajib memiliki minimal 32 karakter.");
+if (configuredOtp.ExpiryMinutes is < 1 or > 15 || configuredOtp.MaxAttempts is < 1 or > 10)
+    throw new InvalidOperationException("Otp:ExpiryMinutes atau Otp:MaxAttempts berada di luar batas aman.");
+
+builder.Services.Configure<ForwardedHeadersOptions>(options =>
+{
+    options.ForwardedHeaders = ForwardedHeaders.XForwardedFor
+                               | ForwardedHeaders.XForwardedProto
+                               | ForwardedHeaders.XForwardedHost;
+    options.ForwardLimit = 1;
+    options.KnownProxies.Clear();
+    options.KnownIPNetworks.Clear();
+
+    foreach (var value in reverseProxy.KnownProxies)
+    {
+        if (!IPAddress.TryParse(value, out var address))
+            throw new InvalidOperationException($"ReverseProxy:KnownProxies berisi IP tidak valid: '{value}'.");
+        options.KnownProxies.Add(address);
+    }
+
+    foreach (var value in reverseProxy.KnownNetworks)
+    {
+        var parts = value.Split('/', 2, StringSplitOptions.TrimEntries);
+        if (parts.Length != 2
+            || !IPAddress.TryParse(parts[0], out var prefix)
+            || !int.TryParse(parts[1], out var prefixLength))
+        {
+            throw new InvalidOperationException($"ReverseProxy:KnownNetworks berisi CIDR tidak valid: '{value}'.");
+        }
+
+        options.KnownIPNetworks.Add(new System.Net.IPNetwork(prefix, prefixLength));
+    }
+});
+
 builder.Services.Configure<JwtOptions>(builder.Configuration.GetSection(JwtOptions.SectionName));
 builder.Services.Configure<SmtpOptions>(builder.Configuration.GetSection(SmtpOptions.SectionName));
+builder.Services.Configure<TenantResolutionOptions>(
+    builder.Configuration.GetSection(TenantResolutionOptions.SectionName));
+builder.Services.Configure<BrowserSecurityOptions>(options => options.MainOrigin = mainOrigin);
+builder.Services.Configure<RefreshTokenCompatibilityOptions>(
+    builder.Configuration.GetSection(RefreshTokenCompatibilityOptions.SectionName));
+builder.Services.Configure<OtpOptions>(options =>
+{
+    options.ExpiryMinutes = configuredOtp.ExpiryMinutes;
+    options.MaxAttempts = configuredOtp.MaxAttempts;
+    options.HashKey = configuredOtp.HashKey;
+});
+builder.Services.AddSingleton(TimeProvider.System);
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>()
                  ?? throw new InvalidOperationException("Konfigurasi Jwt belum benar.");
 
@@ -35,19 +114,28 @@ builder.Services
             NameClaimType = JwtRegisteredClaimNames.UniqueName
         };
 
-        // Read JWT from HttpOnly cookie if no Authorization header
         options.Events = new JwtBearerEvents
         {
             OnMessageReceived = context =>
             {
-                if (string.IsNullOrEmpty(context.Token))
-                {
-                    context.Token = context.Request.Cookies["accessToken"];
-                }
+                context.Token = RequestTokenResolver.Resolve(context.Request, accessCookieName);
                 return Task.CompletedTask;
             }
         };
     });
+
+builder.Services.AddAntiforgery(options =>
+{
+    options.HeaderName = "X-CSRF-TOKEN";
+    options.Cookie.Name = antiforgeryCookieName;
+    options.Cookie.HttpOnly = true;
+    options.Cookie.SecurePolicy = isProduction
+        ? CookieSecurePolicy.Always
+        : CookieSecurePolicy.SameAsRequest;
+    options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Cookie.Path = "/";
+    options.Cookie.IsEssential = true;
+});
 
 builder.Services.AddRateLimiter(options =>
 {
@@ -82,22 +170,27 @@ builder.Services.AddRateLimiter(options =>
                 QueueLimit = 0
             });
     });
+
+    options.AddPolicy("AuthPolicy", context =>
+    {
+        var ip = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        return RateLimitPartition.GetFixedWindowLimiter(
+            partitionKey: $"auth_{ip}",
+            factory: _ => new FixedWindowRateLimiterOptions
+            {
+                PermitLimit = 10,
+                Window = TimeSpan.FromMinutes(1),
+                QueueProcessingOrder = QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0
+            });
+    });
 });
 
 builder.Services.AddCors(options =>
 {
     options.AddPolicy("AllowFrontend", policy =>
     {
-        policy.SetIsOriginAllowed(origin =>
-              {
-                  if (!Uri.TryCreate(origin, UriKind.Absolute, out var uri)) return false;
-                  var host = uri.Host;
-                  // Izinkan localhost (development)
-                  if (host == "localhost") return true;
-                  // Izinkan domain utama dan seluruh subdomain-nya
-                  var mainHost = Environment.GetEnvironmentVariable("MAIN_HOSTNAME") ?? "merauke.go.id";
-                  return host == mainHost || host.EndsWith($".{mainHost}");
-              })
+        policy.SetIsOriginAllowed(origin => CorsOriginValidator.IsAllowed(origin, corsOrigins))
               .AllowAnyHeader()
               .AllowAnyMethod()
               .AllowCredentials();
@@ -305,6 +398,7 @@ builder.Services.AddScoped<ISkpdService, SkpdService>();
 builder.Services.AddScoped<IOtpService, OtpService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
 builder.Services.AddScoped<IAuthService, AuthService>();
+builder.Services.AddScoped<IAuthCookieService, AuthCookieService>();
 builder.Services.AddScoped<ITenantResolver, TenantResolver>();
 builder.Services.AddScoped<IBeritaService, BeritaService>();
 builder.Services.AddScoped<ICategoryService, CategoryService>();
@@ -334,13 +428,32 @@ builder.Services.AddScoped<ISectionDefinitionService, SectionDefinitionService>(
 
 var app = builder.Build();
 
+var refreshCompatibility = app.Services
+    .GetRequiredService<Microsoft.Extensions.Options.IOptions<RefreshTokenCompatibilityOptions>>()
+    .Value;
+if (TimeProvider.System.GetUtcNow() < refreshCompatibility.PlaintextCompatibilityCutoffUtc)
+{
+    app.Logger.LogWarning(
+        "Legacy plaintext refresh-token compatibility is enabled until {CutoffUtc}. No token value is logged.",
+        refreshCompatibility.PlaintextCompatibilityCutoffUtc);
+}
+else
+{
+    app.Logger.LogInformation(
+        "Legacy plaintext refresh-token compatibility is disabled after cutoff {CutoffUtc}.",
+        refreshCompatibility.PlaintextCompatibilityCutoffUtc);
+}
+
+app.UseForwardedHeaders();
 app.UseSwagger();
 app.UseSwaggerUI();
 
 app.UseCors("AllowFrontend");
 app.UseStaticFiles();
 
+app.UseMiddleware<AuthResponseSecurityMiddleware>();
 app.UseAuthentication();
+app.UseMiddleware<BrowserCsrfMiddleware>();
 app.UseAuthorization();
 app.UseRateLimiter();
 

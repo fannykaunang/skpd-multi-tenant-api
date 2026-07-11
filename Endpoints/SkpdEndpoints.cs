@@ -28,7 +28,14 @@ public static class SkpdEndpoints
                     message = "Parameter 'domain' wajib diisi."
                 });
 
-            var skpd = await service.GetByDomainAsync(domain.Trim().ToLowerInvariant(), cancellationToken);
+            if (!HostNormalizer.TryNormalize(domain, out var normalizedDomain))
+                return Results.BadRequest(new
+                {
+                    status = "error",
+                    message = "Domain tidak valid."
+                });
+
+            var skpd = await service.GetByDomainAsync(normalizedDomain, cancellationToken);
             return skpd is null
                 ? Results.NotFound(new
                 {
@@ -64,6 +71,10 @@ public static class SkpdEndpoints
             IAuditService auditService,
             CancellationToken cancellationToken) =>
         {
+            if (!TryNormalizeOptionalDomain(request.Domain, out var normalizedDomain))
+                return Results.BadRequest(new { status = "error", message = "Domain tidak valid." });
+            request.Domain = normalizedDomain;
+
             var created = await service.CreateAsync(request, cancellationToken);
             await auditService.LogAsync(user, httpContext,
                 "CREATE_SKPD", "skpd.create", "skpd", created.Id,
@@ -86,6 +97,10 @@ public static class SkpdEndpoints
             IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken cancellationToken) =>
         {
+            if (!TryNormalizeOptionalDomain(request.Domain, out var normalizedDomain))
+                return Results.BadRequest(new { status = "error", message = "Domain tidak valid." });
+            request.Domain = normalizedDomain;
+
             var existing = await service.GetByIdAsync(id, cancellationToken);
             if (existing is null)
                 return Results.NotFound(new { status = "error", message = "SKPD tidak ditemukan" });
@@ -136,5 +151,18 @@ public static class SkpdEndpoints
         }).RequireAuthorization("CanDeleteSkpd");
 
         return app;
+    }
+
+    private static bool TryNormalizeOptionalDomain(string? domain, out string? normalizedDomain)
+    {
+        normalizedDomain = null;
+        if (string.IsNullOrWhiteSpace(domain))
+            return true;
+
+        if (!HostNormalizer.TryNormalize(domain, out var normalized))
+            return false;
+
+        normalizedDomain = normalized;
+        return true;
     }
 }

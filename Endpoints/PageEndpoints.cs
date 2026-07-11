@@ -10,15 +10,19 @@ public static class PageEndpoints
 {
     public static IEndpointRouteBuilder MapPageEndpoints(this IEndpointRouteBuilder app)
     {
-        // Public tenant endpoint (no auth):
-        // GET /api/v1/pages/public/slug/{slug}?skpdId={skpdId}
+        // Public tenant endpoint resolves the tenant from an exact domain.
         app.MapGet("/api/v1/pages/public/slug/{slug}", async (
             string slug,
-            int skpdId,
+            string host,
+            ITenantResolver tenantResolver,
             IPageService service,
             CancellationToken cancellationToken) =>
         {
-            var item = await service.GetBySlugAsync(skpdId, slug, cancellationToken);
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var item = await service.GetPublishedBySlugAsync(skpdId.Value, slug, cancellationToken);
             if (item is null || !string.Equals(item.Status, "published", StringComparison.OrdinalIgnoreCase))
             {
                 return Results.NotFound(new { status = "error", message = "Halaman tidak ditemukan." });
@@ -45,7 +49,7 @@ public static class PageEndpoints
             IPageService service,
             CancellationToken cancellationToken) =>
         {
-            var canViewAll = user.IsSuperAdmin() || user.IsAdmin();
+            var canViewAll = user.IsSuperAdmin();
             var userSkpdId = user.GetSkpdId();
 
             // Scope check: Role non-SuperAdmin/Admin only see their own SKPD
@@ -79,7 +83,7 @@ public static class PageEndpoints
             if (item is null) return Results.NotFound();
 
             // Scope check
-            if (!user.IsSuperAdmin() && !user.IsAdmin())
+            if (!user.IsSuperAdmin())
             {
                 var skpdId = user.GetSkpdId();
                 if (!skpdId.HasValue || item.SkpdId != skpdId.Value)
@@ -104,7 +108,7 @@ public static class PageEndpoints
                 return Results.Unauthorized();
 
             // Set SKPD if not SuperAdmin
-            if (!user.IsSuperAdmin() && !user.IsAdmin())
+            if (!user.IsSuperAdmin())
             {
                 var skpdId = user.GetSkpdId();
                 if (!skpdId.HasValue) return Results.Forbid();
@@ -151,7 +155,7 @@ public static class PageEndpoints
             if (existing is null) return Results.NotFound();
 
             // Scope check
-            if (!user.IsSuperAdmin() && !user.IsAdmin())
+            if (!user.IsSuperAdmin())
             {
                 var skpdId = user.GetSkpdId();
                 if (!skpdId.HasValue || existing.SkpdId != skpdId.Value)
@@ -195,7 +199,7 @@ public static class PageEndpoints
             if (existing is null) return Results.NotFound();
 
             // Scope check
-            if (!user.IsSuperAdmin() && !user.IsAdmin())
+            if (!user.IsSuperAdmin())
             {
                 var skpdId = user.GetSkpdId();
                 if (!skpdId.HasValue || existing.SkpdId != skpdId.Value)

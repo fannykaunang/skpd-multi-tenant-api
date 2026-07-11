@@ -188,11 +188,16 @@ public static class SkpdSectionsEndpoints
 
         // GET enabled sections by skpdId (untuk tampilan tenant publik)
         app.MapGet("/api/v1/skpd-sections/public", async (
-            int skpdId,
+            string host,
+            ITenantResolver tenantResolver,
             ISkpdSectionsService service,
             CancellationToken ct) =>
         {
-            var items = await service.GetAllAsync(skpdId, ct);
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound();
+
+            var items = await service.GetAllAsync(skpdId.Value, ct);
             var enabled = items
                 .Where(s => s.IsEnabled)
                 .OrderBy(s => s.SortOrder)

@@ -30,15 +30,25 @@ public interface IAuthService
     Task<LoginResponse?> RefreshTokenAsync(
         string refreshToken,
         CancellationToken cancellationToken = default);
+
+    Task<bool> LogoutAsync(
+        string refreshToken,
+        string ipAddress,
+        string userAgent,
+        CancellationToken cancellationToken = default);
 }
 
 public sealed class AuthService(
     IMySqlConnectionFactory connectionFactory,
     IOptions<JwtOptions> jwtOptions,
+    IOptions<RefreshTokenCompatibilityOptions> refreshTokenCompatibilityOptions,
+    TimeProvider timeProvider,
     IOtpService otpService,
     IEmailService emailService) : IAuthService
 {
     private readonly JwtOptions _jwtOptions = jwtOptions.Value;
+    private readonly RefreshTokenCompatibilityOptions _refreshTokenCompatibilityOptions =
+        refreshTokenCompatibilityOptions.Value;
     const string DummyHash = "$2a$11$abcdefghijklmnopqrstuv123456789012345678901234";
 
     public async Task<LoginResult> LoginAsync(
@@ -282,73 +292,189 @@ public sealed class AuthService(
         CancellationToken cancellationToken = default)
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(IsolationLevel.ReadCommitted, cancellationToken);
+        var refreshTokenHash = HashRefreshToken(refreshToken);
+        var allowLegacyPlaintext = IsLegacyPlaintextCompatibilityEnabled();
 
-        // 1. Find the refresh token and associated user
         await using var cmd = connection.CreateCommand();
-        cmd.CommandText = @"
+        cmd.Transaction = transaction;
+        cmd.CommandText = $@"
             SELECT rt.id AS token_id, rt.user_id, rt.expires_at, rt.revoked,
                    u.id, u.skpd_id, u.username, u.email, u.password_hash,
                    u.is_active, u.failed_login_attempt, u.lockout_until
             FROM refresh_tokens rt
             JOIN users u ON u.id = rt.user_id
-            WHERE rt.token = @token AND u.deleted_at IS NULL
-            LIMIT 1";
-        cmd.Parameters.AddWithValue("@token", refreshToken);
+            WHERE {(allowLegacyPlaintext ? "(rt.token = @tokenHash OR rt.token = @legacyToken)" : "rt.token = @tokenHash")}
+              AND u.deleted_at IS NULL
+            ORDER BY (rt.token = @tokenHash) DESC
+            LIMIT 1
+            FOR UPDATE";
+        cmd.Parameters.AddWithValue("@tokenHash", refreshTokenHash);
+        if (allowLegacyPlaintext)
+            cmd.Parameters.AddWithValue("@legacyToken", refreshToken);
 
-        long tokenId;
+        long tokenId = 0;
         AuthUser? user = null;
-        DateTime expiresAt;
-        bool revoked;
+        DateTime expiresAt = default;
+        bool revoked = false;
+        var found = false;
 
         await using (var reader = await cmd.ExecuteReaderAsync(cancellationToken))
         {
-            if (!await reader.ReadAsync(cancellationToken))
-                return null; // Token not found
-
-            tokenId = reader.GetInt64("token_id");
-            expiresAt = reader.GetDateTime("expires_at");
-            revoked = reader.GetBoolean("revoked");
-
-            user = new AuthUser
+            if (await reader.ReadAsync(cancellationToken))
             {
-                Id = reader.GetInt64("id"),
-                SkpdId = reader.IsDBNull(reader.GetOrdinal("skpd_id"))
-                    ? null
-                    : reader.GetInt32("skpd_id"),
-                Username = reader.GetString("username"),
-                Email = reader.GetString("email"),
-                PasswordHash = reader.GetString("password_hash"),
-                IsActive = reader.GetBoolean("is_active"),
-                FailedLoginAttempt = reader.GetInt32("failed_login_attempt"),
-                LockoutUntil = reader.IsDBNull(reader.GetOrdinal("lockout_until"))
-                    ? null
-                    : reader.GetDateTime("lockout_until")
-            };
+                found = true;
+                tokenId = reader.GetInt64("token_id");
+                expiresAt = reader.GetDateTime("expires_at");
+                revoked = reader.GetBoolean("revoked");
+
+                user = new AuthUser
+                {
+                    Id = reader.GetInt64("id"),
+                    SkpdId = reader.IsDBNull(reader.GetOrdinal("skpd_id"))
+                        ? null
+                        : reader.GetInt32("skpd_id"),
+                    Username = reader.GetString("username"),
+                    Email = reader.GetString("email"),
+                    PasswordHash = reader.GetString("password_hash"),
+                    IsActive = reader.GetBoolean("is_active"),
+                    FailedLoginAttempt = reader.GetInt32("failed_login_attempt"),
+                    LockoutUntil = reader.IsDBNull(reader.GetOrdinal("lockout_until"))
+                        ? null
+                        : reader.GetDateTime("lockout_until")
+                };
+            }
         }
 
-        // 2. Validate token
-        if (revoked || expiresAt < DateTime.UtcNow || !user.IsActive)
+        if (!found || user is null)
+        {
+            await transaction.RollbackAsync(cancellationToken);
             return null;
+        }
 
-        // 3. Revoke old refresh token
+        if (revoked || expiresAt < timeProvider.GetUtcNow().UtcDateTime || !user.IsActive)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return null;
+        }
+
         await using var revokeCmd = connection.CreateCommand();
-        revokeCmd.CommandText = "UPDATE refresh_tokens SET revoked = 1 WHERE id = @id";
+        revokeCmd.Transaction = transaction;
+        revokeCmd.CommandText = "UPDATE refresh_tokens SET revoked = 1 WHERE id = @id AND revoked = 0";
         revokeCmd.Parameters.AddWithValue("@id", tokenId);
-        await revokeCmd.ExecuteNonQueryAsync(cancellationToken);
+        if (await revokeCmd.ExecuteNonQueryAsync(cancellationToken) != 1)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return null;
+        }
 
-        // 4. Load roles & permissions, issue new tokens
-        await LoadUserRolesAsync(connection, user, cancellationToken);
-        await LoadUserPermissionsAsync(connection, user, cancellationToken);
+        await LoadUserRolesAsync(connection, user, cancellationToken, transaction);
+        await LoadUserPermissionsAsync(connection, user, cancellationToken, transaction);
+        var response = await CreateTokensAndStoreRefreshTokenAsync(
+            connection,
+            user,
+            cancellationToken,
+            transaction);
 
-        return await CreateTokensAndStoreRefreshTokenAsync(connection, user, cancellationToken);
+        await transaction.CommitAsync(cancellationToken);
+        return response;
+    }
+
+    public async Task<bool> LogoutAsync(
+        string refreshToken,
+        string ipAddress,
+        string userAgent,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(refreshToken))
+            return false;
+
+        await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        await using var transaction = await connection.BeginTransactionAsync(cancellationToken);
+        var refreshTokenHash = HashRefreshToken(refreshToken);
+        var allowLegacyPlaintext = IsLegacyPlaintextCompatibilityEnabled();
+
+        long tokenId = 0;
+        long userId = 0;
+        int? skpdId = null;
+        string identity = string.Empty;
+        bool revoked = false;
+        var found = false;
+
+        await using (var select = connection.CreateCommand())
+        {
+            select.Transaction = transaction;
+            select.CommandText = $@"
+                SELECT rt.id, rt.revoked, u.id AS user_id, u.skpd_id, u.username
+                FROM refresh_tokens rt
+                INNER JOIN users u ON u.id = rt.user_id
+                WHERE {(allowLegacyPlaintext ? "(rt.token = @tokenHash OR rt.token = @legacyToken)" : "rt.token = @tokenHash")}
+                ORDER BY (rt.token = @tokenHash) DESC
+                LIMIT 1
+                FOR UPDATE";
+            select.Parameters.AddWithValue("@tokenHash", refreshTokenHash);
+            if (allowLegacyPlaintext)
+                select.Parameters.AddWithValue("@legacyToken", refreshToken);
+
+            await using var reader = await select.ExecuteReaderAsync(cancellationToken);
+            if (await reader.ReadAsync(cancellationToken))
+            {
+                found = true;
+                tokenId = reader.GetInt64("id");
+                revoked = reader.GetBoolean("revoked");
+                userId = reader.GetInt64("user_id");
+                skpdId = reader.IsDBNull("skpd_id") ? null : reader.GetInt32("skpd_id");
+                identity = reader.GetString("username");
+            }
+        }
+
+        if (!found)
+        {
+            await transaction.RollbackAsync(cancellationToken);
+            return false;
+        }
+
+        if (!revoked)
+        {
+            await using var revoke = connection.CreateCommand();
+            revoke.Transaction = transaction;
+            revoke.CommandText = @"
+                UPDATE refresh_tokens
+                SET revoked = 1
+                WHERE id = @id AND revoked = 0";
+            revoke.Parameters.AddWithValue("@id", tokenId);
+            await revoke.ExecuteNonQueryAsync(cancellationToken);
+
+            await using var audit = connection.CreateCommand();
+            audit.Transaction = transaction;
+            audit.CommandText = @"
+                INSERT INTO audit_logs
+                    (user_id, skpd_id, action, event_type, status, reason, identity,
+                     entity_type, entity_id, ip_address, user_agent, created_at)
+                VALUES
+                    (@userId, @skpdId, 'LOGOUT', 'auth.logout', 'success', 'refresh_token_revoked', @identity,
+                     'refresh_token', @tokenId, @ip, @userAgent, UTC_TIMESTAMP())";
+            audit.Parameters.AddWithValue("@userId", userId);
+            audit.Parameters.AddWithValue("@skpdId", skpdId.HasValue ? (object)skpdId.Value : DBNull.Value);
+            audit.Parameters.AddWithValue("@identity", identity);
+            audit.Parameters.AddWithValue("@tokenId", tokenId);
+            audit.Parameters.AddWithValue("@ip", ipAddress);
+            audit.Parameters.AddWithValue("@userAgent", userAgent);
+            await audit.ExecuteNonQueryAsync(cancellationToken);
+        }
+
+        await transaction.CommitAsync(cancellationToken);
+        return !revoked;
     }
 
     private async Task LoadUserRolesAsync(
         MySqlConnection connection,
         AuthUser user,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        MySqlTransaction? transaction = null)
     {
         await using var roleCommand = connection.CreateCommand();
+        roleCommand.Transaction = transaction;
         roleCommand.CommandText = @"
         SELECT r.name
         FROM roles r
@@ -370,9 +496,11 @@ public sealed class AuthService(
     private async Task LoadUserPermissionsAsync(
         MySqlConnection connection,
         AuthUser user,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        MySqlTransaction? transaction = null)
     {
         await using var permCmd = connection.CreateCommand();
+        permCmd.Transaction = transaction;
         permCmd.CommandText = @"
         SELECT DISTINCT p.name
         FROM permissions p
@@ -396,10 +524,12 @@ public sealed class AuthService(
     private async Task<LoginResponse> CreateTokensAndStoreRefreshTokenAsync(
         MySqlConnection connection,
         AuthUser user,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        MySqlTransaction? transaction = null)
     {
-        var accessTokenExpiry = DateTime.UtcNow.AddMinutes(_jwtOptions.ExpiryMinutes);
-        var refreshTokenExpiry = DateTime.UtcNow.AddDays(_jwtOptions.RefreshTokenExpiryDays);
+        var now = timeProvider.GetUtcNow().UtcDateTime;
+        var accessTokenExpiry = now.AddMinutes(_jwtOptions.ExpiryMinutes);
+        var refreshTokenExpiry = now.AddDays(_jwtOptions.RefreshTokenExpiryDays);
         var refreshToken = GenerateRefreshToken();
 
         var claims = new List<Claim>
@@ -430,10 +560,11 @@ public sealed class AuthService(
             signingCredentials: creds);
 
         await using var insertRefreshTokenCommand = connection.CreateCommand();
+        insertRefreshTokenCommand.Transaction = transaction;
         insertRefreshTokenCommand.CommandText = @"INSERT INTO refresh_tokens (user_id, token, expires_at, revoked)
                                                  VALUES (@userId, @token, @expiresAt, 0)";
         insertRefreshTokenCommand.Parameters.AddWithValue("@userId", user.Id);
-        insertRefreshTokenCommand.Parameters.AddWithValue("@token", refreshToken);
+        insertRefreshTokenCommand.Parameters.AddWithValue("@token", HashRefreshToken(refreshToken));
         insertRefreshTokenCommand.Parameters.AddWithValue("@expiresAt", refreshTokenExpiry);
         await insertRefreshTokenCommand.ExecuteNonQueryAsync(cancellationToken);
 
@@ -452,6 +583,15 @@ public sealed class AuthService(
     {
         return Convert.ToBase64String(RandomNumberGenerator.GetBytes(64));
     }
+
+    internal static string HashRefreshToken(string refreshToken)
+    {
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(refreshToken));
+        return $"sha256:{Convert.ToHexString(hash).ToLowerInvariant()}";
+    }
+
+    internal bool IsLegacyPlaintextCompatibilityEnabled() =>
+        timeProvider.GetUtcNow() < _refreshTokenCompatibilityOptions.PlaintextCompatibilityCutoffUtc;
 
     private async Task HandleFailedLogin(MySqlConnection connection, AuthUser user, CancellationToken ct)
     {

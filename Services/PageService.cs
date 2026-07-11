@@ -8,6 +8,7 @@ public interface IPageService
     Task<PageListResponse> GetAllAsync(PageQueryParams queryParams, CancellationToken cancellationToken = default);
     Task<Page?> GetByIdAsync(long id, CancellationToken cancellationToken = default);
     Task<Page?> GetBySlugAsync(int skpdId, string slug, CancellationToken cancellationToken = default);
+    Task<Page?> GetPublishedBySlugAsync(int skpdId, string slug, CancellationToken cancellationToken = default);
     Task<Page> CreateAsync(CreatePageRequest request, long userId, CancellationToken cancellationToken = default);
     Task<bool> UpdateAsync(long id, UpdatePageRequest request, CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(long id, CancellationToken cancellationToken = default);
@@ -86,17 +87,37 @@ public sealed class PageService(IMySqlConnectionFactory connectionFactory) : IPa
         return null;
     }
 
-    public async Task<Page?> GetBySlugAsync(int skpdId, string slug, CancellationToken cancellationToken = default)
+    public Task<Page?> GetBySlugAsync(
+        int skpdId,
+        string slug,
+        CancellationToken cancellationToken = default) =>
+        GetBySlugInternalAsync(skpdId, slug, false, cancellationToken);
+
+    public Task<Page?> GetPublishedBySlugAsync(
+        int skpdId,
+        string slug,
+        CancellationToken cancellationToken = default) =>
+        GetBySlugInternalAsync(skpdId, slug, true, cancellationToken);
+
+    private async Task<Page?> GetBySlugInternalAsync(
+        int skpdId,
+        string slug,
+        bool publishedOnly,
+        CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = @"
-            SELECT p.*, u.nama as created_by_name
+            SELECT p.*, u.username as created_by_name
             FROM pages p
             LEFT JOIN users u ON p.created_by = u.id
-            WHERE p.skpd_id = @skpdId AND p.slug = @slug AND p.deleted_at IS NULL";
+            WHERE p.skpd_id = @skpdId
+              AND p.slug = @slug
+              AND p.deleted_at IS NULL
+              AND (@publishedOnly = 0 OR p.status = 'published')";
         cmd.Parameters.AddWithValue("@skpdId", skpdId);
         cmd.Parameters.AddWithValue("@slug", slug);
+        cmd.Parameters.AddWithValue("@publishedOnly", publishedOnly ? 1 : 0);
 
         await using var reader = await cmd.ExecuteReaderAsync(cancellationToken);
         if (await reader.ReadAsync(cancellationToken))

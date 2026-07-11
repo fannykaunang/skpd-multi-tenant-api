@@ -11,7 +11,8 @@ public interface IPublicRenderConfigService
 
 public sealed class PublicRenderConfigService(
     IMySqlConnectionFactory connectionFactory,
-    IPublicRenderConfigCache cache)
+    IPublicRenderConfigCache cache,
+    ITenantResolver tenantResolver)
     : IPublicRenderConfigService
 {
     private const int DefaultSectionLimit = 6;
@@ -19,8 +20,7 @@ public sealed class PublicRenderConfigService(
 
     public async Task<PublicRenderConfigResponse?> GetByHostAsync(string host, CancellationToken ct = default)
     {
-        var normalizedHost = NormalizeHost(host);
-        if (string.IsNullOrWhiteSpace(normalizedHost))
+        if (!HostNormalizer.TryNormalize(host, out var normalizedHost))
             return null;
 
         return await cache.GetOrCreateAsync(
@@ -33,7 +33,11 @@ public sealed class PublicRenderConfigService(
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(ct);
 
-        var tenant = await ResolveTenantAsync(connection, normalizedHost, ct);
+        var tenantId = await tenantResolver.ResolveSkpdIdByHostAsync(normalizedHost, ct);
+        if (!tenantId.HasValue)
+            return null;
+
+        var tenant = await ResolveTenantAsync(connection, tenantId.Value, ct);
         if (tenant is null)
             return null;
 
@@ -57,27 +61,20 @@ public sealed class PublicRenderConfigService(
 
     private static async Task<PublicTenantDto?> ResolveTenantAsync(
         MySqlConnection connection,
-        string host,
+        int tenantId,
         CancellationToken ct)
     {
-        var slugCandidate = GetSlugCandidate(host);
-
         await using var cmd = connection.CreateCommand();
         cmd.CommandText = """
             SELECT id, kode, nama, slug, domain, logo_url, primary_color,
                    secondary_color, theme_type, layout_type, is_active
             FROM skpd
-            WHERE deleted_at IS NULL
+            WHERE id = @tenantId
+              AND deleted_at IS NULL
               AND is_active = 1
-              AND (
-                    LOWER(domain) = @host
-                    OR LOWER(slug) = @host
-                    OR LOWER(slug) = @slugCandidate
-                  )
             LIMIT 1
             """;
-        cmd.Parameters.AddWithValue("@host", host);
-        cmd.Parameters.AddWithValue("@slugCandidate", slugCandidate);
+        cmd.Parameters.AddWithValue("@tenantId", tenantId);
 
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         if (!await reader.ReadAsync(ct))
@@ -713,32 +710,6 @@ public sealed class PublicRenderConfigService(
     }
 
     private static int ClampLimit(int value) => Math.Clamp(value, 1, MaxSectionLimit);
-
-    private static string NormalizeHost(string host)
-    {
-        var value = host.Trim().ToLowerInvariant();
-        if (value.Contains(',', StringComparison.Ordinal))
-            value = value.Split(',', 2)[0].Trim();
-
-        if (Uri.TryCreate(value, UriKind.Absolute, out var uri))
-            value = uri.Host;
-
-        var slashIndex = value.IndexOf('/', StringComparison.Ordinal);
-        if (slashIndex >= 0)
-            value = value[..slashIndex];
-
-        var portIndex = value.LastIndexOf(':');
-        if (portIndex > -1 && value.Count(c => c == ':') == 1)
-            value = value[..portIndex];
-
-        return value.Trim().Trim('.');
-    }
-
-    private static string GetSlugCandidate(string host)
-    {
-        var firstDot = host.IndexOf('.', StringComparison.Ordinal);
-        return firstDot > 0 ? host[..firstDot] : host;
-    }
 
     private static JsonElement? ReadJson(MySqlDataReader reader, string column)
     {

@@ -92,11 +92,16 @@ public static class SkpdHeroSettingsEndpoints
 
         // GET hero settings + slides by skpd_id (untuk tampilan tenant publik)
         app.MapGet("/api/v1/skpd-hero-settings/public", async (
-            int skpdId,
+            string host,
+            ITenantResolver tenantResolver,
             ISkpdHeroSettingsService service,
             CancellationToken ct) =>
         {
-            var settings = await service.GetBySkpdIdAsync(skpdId, ct);
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound();
+
+            var settings = await service.GetBySkpdIdAsync(skpdId.Value, ct);
             if (settings is null || !settings.IsActive)
                 return Results.NotFound();
 
@@ -110,9 +115,16 @@ public static class SkpdHeroSettingsEndpoints
 
         group.MapGet("/slides", async (
             int heroSettingId,
+            ClaimsPrincipal user,
             ISkpdHeroSettingsService service,
             CancellationToken ct) =>
         {
+            var skpdId = await service.GetHeroSkpdIdAsync(heroSettingId, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound();
+            if (!user.CanAccessSkpd(skpdId.Value))
+                return Results.Forbid();
+
             var slides = await service.GetSlidesByHeroIdAsync(heroSettingId, ct);
             return Results.Ok(slides);
         });
@@ -126,6 +138,12 @@ public static class SkpdHeroSettingsEndpoints
             IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
+            var skpdId = await service.GetHeroSkpdIdAsync(request.HeroSettingId, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { message = "Hero setting tidak ditemukan." });
+            if (!user.CanAccessSkpd(skpdId.Value))
+                return Results.Forbid();
+
             var textAlign = (request.TextAlign ?? string.Empty).Trim().ToLowerInvariant();
             if (textAlign is not ("middle-left" or "middle-center" or "middle-right"
                                or "bottom-left" or "bottom-center" or "bottom-right"))
@@ -157,6 +175,12 @@ public static class SkpdHeroSettingsEndpoints
             IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
+            var ownerSkpdId = await service.GetSlideSkpdIdAsync(id, ct);
+            if (!ownerSkpdId.HasValue)
+                return Results.NotFound();
+            if (!user.CanAccessSkpd(ownerSkpdId.Value))
+                return Results.Forbid();
+
             var textAlign = (request.TextAlign ?? string.Empty).Trim().ToLowerInvariant();
             if (textAlign is not ("middle-left" or "middle-center" or "middle-right"
                                or "bottom-left" or "bottom-center" or "bottom-right"))
@@ -166,6 +190,8 @@ public static class SkpdHeroSettingsEndpoints
             var oldSlide = await service.GetSlideByIdAsync(id, ct);
             if (oldSlide is null)
                 return Results.NotFound();
+            if (request.HeroSettingId != oldSlide.HeroSettingId)
+                return Results.BadRequest(new { message = "Hero setting slide tidak boleh dipindahkan." });
 
             var updated = await service.UpdateSlideAsync(id, request, ct);
 
@@ -191,6 +217,12 @@ public static class SkpdHeroSettingsEndpoints
             IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
+            var ownerSkpdId = await service.GetSlideSkpdIdAsync(id, ct);
+            if (!ownerSkpdId.HasValue)
+                return Results.NotFound();
+            if (!user.CanAccessSkpd(ownerSkpdId.Value))
+                return Results.Forbid();
+
             var old = await service.GetSlideByIdAsync(id, ct);
             if (old is null)
                 return Results.NotFound();
@@ -215,6 +247,12 @@ public static class SkpdHeroSettingsEndpoints
             IPublicRenderConfigInvalidator renderConfigInvalidator,
             CancellationToken ct) =>
         {
+            var ownerSkpdId = await service.GetHeroSkpdIdAsync(heroSettingId, ct);
+            if (!ownerSkpdId.HasValue)
+                return Results.NotFound();
+            if (!user.CanAccessSkpd(ownerSkpdId.Value))
+                return Results.Forbid();
+
             await service.ReorderSlidesAsync(heroSettingId, request.Ids, ct);
 
             await auditService.LogAsync(user, httpContext,

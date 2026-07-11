@@ -1,0 +1,233 @@
+﻿{
+  "GeneratedAt": "2026-07-11T22:39:13.2267719+09:00",
+  "ApiBaseUrl": "http://localhost:5102/api/v1",
+  "FrontendBaseUrl": "http://localhost:3005",
+  "PublicHost": "qa-render-contract.local.test",
+  "Driver": "Chrome CDP headless",
+  "Seed": {
+    "SkpdId": 33,
+    "TemplateId": 3,
+    "Slug": "qa-render-contract",
+    "Domain": "qa-render-contract.local.test",
+    "TenantName": "QA Render Contract SKPD"
+  },
+  "Checks": [
+    {
+      "Label": "Warm cache hero title",
+      "Expected": "QA Render Hero Marker",
+      "Actual": "QA Render Hero Marker",
+      "Pass": true
+    },
+    {
+      "Label": "Response status",
+      "Expected": "success",
+      "Actual": "success",
+      "Pass": true
+    },
+    {
+      "Label": "Tenant slug",
+      "Expected": "qa-render-contract",
+      "Actual": "qa-render-contract",
+      "Pass": true
+    },
+    {
+      "Label": "Tenant active",
+      "Expected": "true",
+      "Actual": "true",
+      "Pass": true
+    },
+    {
+      "Label": "Theme template code",
+      "Expected": "qa-render-contract-template",
+      "Actual": "qa-render-contract-template",
+      "Pass": true
+    },
+    {
+      "Label": "Section order",
+      "Expected": "QA_RENDER_TEMPLATE_FALLBACK, QA_RENDER_HERO, QA_RENDER_ABOUT, QA_RENDER_NEWS",
+      "Actual": "QA_RENDER_TEMPLATE_FALLBACK, QA_RENDER_HERO, QA_RENDER_ABOUT, QA_RENDER_NEWS",
+      "Pass": true
+    },
+    {
+      "Label": "Section exists: QA_RENDER_TEMPLATE_FALLBACK",
+      "Expected": "present",
+      "Actual": "present",
+      "Pass": true
+    },
+    {
+      "Label": "Section exists: QA_RENDER_HERO",
+      "Expected": "present",
+      "Actual": "present",
+      "Pass": true
+    },
+    {
+      "Label": "Section exists: QA_RENDER_ABOUT",
+      "Expected": "present",
+      "Actual": "present",
+      "Pass": true
+    },
+    {
+      "Label": "Section exists: QA_RENDER_NEWS",
+      "Expected": "present",
+      "Actual": "present",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer registered: QA_RENDER_TEMPLATE_FALLBACK",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Data source registered: QA_RENDER_TEMPLATE_FALLBACK",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer/data-source pair: QA_RENDER_TEMPLATE_FALLBACK",
+      "Expected": "allowed",
+      "Actual": "allowed",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer registered: QA_RENDER_HERO",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Data source registered: QA_RENDER_HERO",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer/data-source pair: QA_RENDER_HERO",
+      "Expected": "allowed",
+      "Actual": "allowed",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer registered: QA_RENDER_ABOUT",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Data source registered: QA_RENDER_ABOUT",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer/data-source pair: QA_RENDER_ABOUT",
+      "Expected": "allowed",
+      "Actual": "allowed",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer registered: QA_RENDER_NEWS",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Data source registered: QA_RENDER_NEWS",
+      "Expected": "registered",
+      "Actual": "registered",
+      "Pass": true
+    },
+    {
+      "Label": "Renderer/data-source pair: QA_RENDER_NEWS",
+      "Expected": "allowed",
+      "Actual": "allowed",
+      "Pass": true
+    },
+    {
+      "Label": "Hero data title after cache invalidation",
+      "Expected": "QA Render Hero Cache Invalidated",
+      "Actual": "QA Render Hero Cache Invalidated",
+      "Pass": true
+    },
+    {
+      "Label": "About config marker",
+      "Expected": "QA_RENDER_CONFIG_MARKER",
+      "Actual": "QA_RENDER_CONFIG_MARKER",
+      "Pass": true
+    },
+    {
+      "Label": "News data shape",
+      "Expected": "array",
+      "Actual": "array",
+      "Pass": true
+    },
+    {
+      "Label": "Public host under test",
+      "Expected": "qa-render-contract.local.test",
+      "Actual": "qa-render-contract.local.test",
+      "Pass": true
+    }
+  ],
+  "Sections": [
+    {
+      "SectionCode": "QA_RENDER_TEMPLATE_FALLBACK",
+      "Title": "QA Template Fallback",
+      "RendererKey": "default_section",
+      "DataSourceKey": "custom",
+      "SectionType": "default",
+      "SortOrder": 5,
+      "Limit": null,
+      "HasConfig": false,
+      "HasData": false
+    },
+    {
+      "SectionCode": "QA_RENDER_HERO",
+      "Title": "QA Render Hero",
+      "RendererKey": "hero_slider",
+      "DataSourceKey": "hero",
+      "SectionType": "default",
+      "SortOrder": 10,
+      "Limit": null,
+      "HasConfig": false,
+      "HasData": true
+    },
+    {
+      "SectionCode": "QA_RENDER_ABOUT",
+      "Title": "QA Render Contract Section",
+      "RendererKey": "about_block",
+      "DataSourceKey": "custom",
+      "SectionType": "html_block",
+      "SortOrder": 20,
+      "Limit": null,
+      "HasConfig": true,
+      "HasData": true
+    },
+    {
+      "SectionCode": "QA_RENDER_NEWS",
+      "Title": "QA Render News",
+      "RendererKey": "news_grid",
+      "DataSourceKey": "berita",
+      "SectionType": "default",
+      "SortOrder": 30,
+      "Limit": 3,
+      "HasConfig": true,
+      "HasData": true
+    }
+  ],
+  "Browser": {
+    "Url": "http://localhost:3005/qa-render-contract.local.test",
+    "FinalPath": "/qa-render-contract.local.test",
+    "ScreenshotPath": "E:\\Web\\skpd-multi-tenant\\skpd-multi-tenant-api\\Docs\\qa\\screenshots\\public-render-config-qa-render-contract.png",
+    "ExpectedTexts": [
+      "QA Render Contract SKPD",
+      "QA Render Hero Cache Invalidated",
+      "QA Render Contract Section",
+      "QA_RENDER_CONFIG_MARKER",
+      "QA Render News"
+    ],
+    "MissingTexts": [],
+    "Pass": true
+  },
+  "Pass": true
+}

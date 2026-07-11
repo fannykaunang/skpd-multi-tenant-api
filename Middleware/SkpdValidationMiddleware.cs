@@ -37,8 +37,8 @@ public class SkpdValidationMiddleware
             return;
         }
 
-        // Admin dan SuperAdmin dapat mengakses semua
-        if (context.User.IsAdmin() || context.User.IsSuperAdmin())
+        // Hanya SuperAdmin (manage_all) yang dapat melintasi batas tenant.
+        if (context.User.IsSuperAdmin())
         {
             await _next(context);
             return;
@@ -122,10 +122,16 @@ public class SkpdValidationMiddleware
                 // Reset stream position agar endpoint bisa baca body lagi
                 context.Request.Body.Position = 0;
             }
-            catch (Exception ex)
+            catch (JsonException ex)
             {
-                _logger.LogError(ex, "Error saat validasi SKPD access");
-                // Jika error, lanjutkan request (fail-open)
+                _logger.LogWarning(ex, "Request JSON tidak valid saat validasi SKPD access");
+                context.Response.StatusCode = StatusCodes.Status400BadRequest;
+                await context.Response.WriteAsJsonAsync(new
+                {
+                    error = "Bad Request",
+                    message = "Request JSON tidak valid."
+                });
+                return;
             }
         }
 

@@ -59,7 +59,7 @@ public static class CategoryEndpoints
             return item is null ? Results.NotFound() : Results.Ok(item);
         });
 
-        // GET categories by skpd_id (untuk public, tanpa auth)
+        // Legacy admin lookup remains protected by the group authorization.
         group.MapGet("/skpd/{skpdId:int}", async (
             int skpdId,
             ICategoryService service,
@@ -67,7 +67,22 @@ public static class CategoryEndpoints
         {
             var items = await service.GetBySkpdIdAsync(skpdId, cancellationToken);
             return Results.Ok(items);
+        }).RequireAuthorization("CanViewCategory");
+
+        app.MapGet("/api/v1/public/categories", async (
+            string host,
+            ITenantResolver tenantResolver,
+            ICategoryService service,
+            CancellationToken cancellationToken) =>
+        {
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var items = await service.GetBySkpdIdAsync(skpdId.Value, cancellationToken);
+            return Results.Ok(items);
         })
+        .WithTags("Public Categories")
         .RequireRateLimiting("PublicPolicy")
         .AllowAnonymous();
 

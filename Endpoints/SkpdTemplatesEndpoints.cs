@@ -100,11 +100,16 @@ public static class SkpdTemplatesEndpoints
 
         // GET template settings by skpdId (untuk tampilan tenant publik)
         app.MapGet("/api/v1/skpd-templates/public", async (
-            int skpdId,
+            string host,
+            ITenantResolver tenantResolver,
             ISkpdTemplatesService service,
             CancellationToken ct) =>
         {
-            var setting = await service.GetBySkpdIdAsync(skpdId, ct);
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound();
+
+            var setting = await service.GetBySkpdIdAsync(skpdId.Value, ct);
             if (setting is null)
                 return Results.NotFound();
             return Results.Ok(setting);

@@ -10,6 +10,8 @@ public interface ISkpdHeroSettingsService
     // Slides
     Task<List<SkpdHeroSlide>> GetSlidesByHeroIdAsync(int heroSettingId, CancellationToken ct = default);
     Task<List<SkpdHeroSlide>> GetSlidesBySkpdIdAsync(int skpdId, CancellationToken ct = default);
+    Task<int?> GetHeroSkpdIdAsync(int heroSettingId, CancellationToken ct = default);
+    Task<int?> GetSlideSkpdIdAsync(int slideId, CancellationToken ct = default);
     Task<SkpdHeroSlide?> GetSlideByIdAsync(int slideId, CancellationToken ct = default);
     Task<SkpdHeroSlide> CreateSlideAsync(UpsertSkpdHeroSlideRequest request, CancellationToken ct = default);
     Task<SkpdHeroSlide?> UpdateSlideAsync(int slideId, UpsertSkpdHeroSlideRequest request, CancellationToken ct = default);
@@ -124,6 +126,35 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
             items.Add(ReadSlide(reader));
 
         return items;
+    }
+
+    public async Task<int?> GetHeroSkpdIdAsync(int heroSettingId, CancellationToken ct = default)
+    {
+        await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT skpd_id
+            FROM skpd_hero_settings
+            WHERE id = @heroSettingId
+            LIMIT 1";
+        cmd.Parameters.AddWithValue("@heroSettingId", heroSettingId);
+        var value = await cmd.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? null : Convert.ToInt32(value);
+    }
+
+    public async Task<int?> GetSlideSkpdIdAsync(int slideId, CancellationToken ct = default)
+    {
+        await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT h.skpd_id
+            FROM skpd_hero_slides s
+            INNER JOIN skpd_hero_settings h ON h.id = s.hero_setting_id
+            WHERE s.id = @slideId
+            LIMIT 1";
+        cmd.Parameters.AddWithValue("@slideId", slideId);
+        var value = await cmd.ExecuteScalarAsync(ct);
+        return value is null or DBNull ? null : Convert.ToInt32(value);
     }
 
     public async Task<SkpdHeroSlide?> GetSlideByIdAsync(int slideId, CancellationToken ct = default)

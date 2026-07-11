@@ -62,11 +62,12 @@ public static class ClaimsPrincipalExtensions
 
     /// <summary>
     /// Check if user can access specific SKPD
-    /// Admin can access all SKPD, Operator can only access their own SKPD
+    /// Hanya SuperAdmin (permission manage_all) yang dapat mengakses lintas SKPD.
+    /// Admin dan Operator dibatasi ke claim skpd_id miliknya.
     /// </summary>
     public static bool CanAccessSkpd(this ClaimsPrincipal user, int skpdId)
     {
-        if (user.IsAdmin() || user.IsSuperAdmin())
+        if (user.IsSuperAdmin())
             return true;
 
         var userSkpdId = user.GetSkpdId();

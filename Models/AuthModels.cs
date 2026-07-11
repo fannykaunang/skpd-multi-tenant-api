@@ -22,6 +22,24 @@ public sealed class LoginResponse
     public string Username { get; set; } = string.Empty;
 }
 
+public sealed record BrowserSessionData(
+    string Username,
+    int? SkpdId,
+    DateTime ExpiresAtUtc);
+
+public sealed record BrowserLoginResponse(
+    string Status,
+    string Message,
+    BrowserSessionData Data);
+
+public sealed record CurrentUserResponse(
+    string Id,
+    string Username,
+    int? SkpdId,
+    string[] Roles,
+    IReadOnlyList<string> Permissions,
+    bool IsSuperAdmin);
+
 public sealed class RefreshTokenRequest
 {
     public string RefreshToken { get; set; } = string.Empty;

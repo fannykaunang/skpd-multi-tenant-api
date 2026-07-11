@@ -6,17 +6,36 @@ namespace skpd_multi_tenant_api.Services;
 public interface IBeritaService
 {
     Task<IReadOnlyList<Berita>> GetAllAsync(BeritaQueryParams queryParams, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<Berita>> GetPublishedAsync(int skpdId, int? categoryId, int page, int pageSize, CancellationToken cancellationToken = default);
     Task<Berita?> GetByIdAsync(long id, CancellationToken cancellationToken = default);
+    Task<Berita?> GetPublishedByIdAsync(long id, int skpdId, CancellationToken cancellationToken = default);
     Task<Berita?> GetBySlugAsync(string slug, int skpdId, CancellationToken cancellationToken = default);
+    Task<Berita?> GetPublishedBySlugAsync(string slug, int skpdId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Berita>> GetByCategorySlugAsync(int skpdId, string categorySlug, int page = 1, int pageSize = 10, CancellationToken cancellationToken = default);
     Task<Berita> CreateAsync(CreateBeritaRequest request, long userId, CancellationToken cancellationToken = default);
     Task<bool> UpdateAsync(long id, UpdateBeritaRequest request, CancellationToken cancellationToken = default);
     Task<bool> DeleteAsync(long id, CancellationToken cancellationToken = default);
     Task<bool> IncrementViewCountAsync(long id, CancellationToken cancellationToken = default);
+    Task<bool> IncrementPublishedViewCountAsync(long id, int skpdId, CancellationToken cancellationToken = default);
 }
 
 public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : IBeritaService
 {
+    public Task<IReadOnlyList<Berita>> GetPublishedAsync(
+        int skpdId,
+        int? categoryId,
+        int page,
+        int pageSize,
+        CancellationToken cancellationToken = default) =>
+        GetAllAsync(new BeritaQueryParams
+        {
+            SkpdId = skpdId,
+            CategoryId = categoryId,
+            Status = "published",
+            Page = page,
+            PageSize = pageSize
+        }, cancellationToken);
+
     public async Task<IReadOnlyList<Berita>> GetAllAsync(BeritaQueryParams queryParams, CancellationToken cancellationToken = default)
     {
         var items = new List<Berita>();
@@ -71,7 +90,20 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         return items;
     }
 
-    public async Task<Berita?> GetByIdAsync(long id, CancellationToken cancellationToken = default)
+    public Task<Berita?> GetByIdAsync(long id, CancellationToken cancellationToken = default) =>
+        GetByIdInternalAsync(id, null, false, cancellationToken);
+
+    public Task<Berita?> GetPublishedByIdAsync(
+        long id,
+        int skpdId,
+        CancellationToken cancellationToken = default) =>
+        GetByIdInternalAsync(id, skpdId, true, cancellationToken);
+
+    private async Task<Berita?> GetByIdInternalAsync(
+        long id,
+        int? skpdId,
+        bool publishedOnly,
+        CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
 
@@ -87,9 +119,14 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
                                     LEFT JOIN skpd s ON b.skpd_id = s.id
                                     LEFT JOIN users u ON b.created_by = u.id
                                     LEFT JOIN categories c ON b.category_id = c.id
-                                    WHERE b.id = @id AND b.deleted_at IS NULL
+                                    WHERE b.id = @id
+                                      AND b.deleted_at IS NULL
+                                      AND (@skpdId IS NULL OR b.skpd_id = @skpdId)
+                                      AND (@publishedOnly = 0 OR b.status = 'published')
                                     LIMIT 1";
             command.Parameters.AddWithValue("@id", id);
+            command.Parameters.AddWithValue("@skpdId", skpdId.HasValue ? (object)skpdId.Value : DBNull.Value);
+            command.Parameters.AddWithValue("@publishedOnly", publishedOnly ? 1 : 0);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -120,7 +157,23 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         return berita;
     }
 
-    public async Task<Berita?> GetBySlugAsync(string slug, int skpdId, CancellationToken cancellationToken = default)
+    public Task<Berita?> GetBySlugAsync(
+        string slug,
+        int skpdId,
+        CancellationToken cancellationToken = default) =>
+        GetBySlugInternalAsync(slug, skpdId, false, cancellationToken);
+
+    public Task<Berita?> GetPublishedBySlugAsync(
+        string slug,
+        int skpdId,
+        CancellationToken cancellationToken = default) =>
+        GetBySlugInternalAsync(slug, skpdId, true, cancellationToken);
+
+    private async Task<Berita?> GetBySlugInternalAsync(
+        string slug,
+        int skpdId,
+        bool publishedOnly,
+        CancellationToken cancellationToken)
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
 
@@ -136,10 +189,14 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
                                     LEFT JOIN skpd s ON b.skpd_id = s.id
                                     LEFT JOIN users u ON b.created_by = u.id
                                     LEFT JOIN categories c ON b.category_id = c.id
-                                    WHERE b.slug = @slug AND b.skpd_id = @skpdId AND b.deleted_at IS NULL
+                                    WHERE b.slug = @slug
+                                      AND b.skpd_id = @skpdId
+                                      AND b.deleted_at IS NULL
+                                      AND (@publishedOnly = 0 OR b.status = 'published')
                                     LIMIT 1";
             command.Parameters.AddWithValue("@slug", slug);
             command.Parameters.AddWithValue("@skpdId", skpdId);
+            command.Parameters.AddWithValue("@publishedOnly", publishedOnly ? 1 : 0);
 
             await using var reader = await command.ExecuteReaderAsync(cancellationToken);
             if (!await reader.ReadAsync(cancellationToken))
@@ -354,6 +411,25 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
                                 WHERE id = @id AND deleted_at IS NULL";
         command.Parameters.AddWithValue("@id", id);
 
+        return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    public async Task<bool> IncrementPublishedViewCountAsync(
+        long id,
+        int skpdId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        await using var command = connection.CreateCommand();
+        command.CommandText = @"
+            UPDATE berita
+            SET view_count = view_count + 1
+            WHERE id = @id
+              AND skpd_id = @skpdId
+              AND status = 'published'
+              AND deleted_at IS NULL";
+        command.Parameters.AddWithValue("@id", id);
+        command.Parameters.AddWithValue("@skpdId", skpdId);
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
     }
 

@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.AspNetCore.Mvc;
 using skpd_multi_tenant_api.Models;
 using skpd_multi_tenant_api.Extensions;
@@ -12,19 +13,25 @@ public static class AuthEndpoints
     {
         var group = app.MapGroup("/api/v1/auth").WithTags("Auth");
 
+        group.MapGet("/csrf", (IAntiforgery antiforgery, HttpContext context) =>
+            {
+                var tokens = antiforgery.GetAndStoreTokens(context);
+                return Results.Ok(new { token = tokens.RequestToken });
+            })
+            .WithName("GetCsrfToken")
+            .AllowAnonymous();
+
         group.MapPost("/login", async (
                 [FromBody] LoginRequest request,
                 IAuthService authService,
-                ITenantResolver tenantResolver,
                 HttpContext context,
                 CancellationToken cancellationToken) =>
             {
-                var tenantId = await tenantResolver.ResolveSkpdIdAsync(context, cancellationToken);
                 var ipAddress = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
                 var userAgent = context.Request.Headers.UserAgent.ToString();
 
                 var result = await authService.LoginAsync(
-                    request, tenantId, ipAddress, userAgent, cancellationToken);
+                    request, null, ipAddress, userAgent, cancellationToken);
 
                 if (result.RequiresOtp)
                 {
@@ -56,39 +63,32 @@ public static class AuthEndpoints
                     statusCode: StatusCodes.Status401Unauthorized);
             })
             .WithName("Login")
+            .RequireRateLimiting("AuthPolicy")
             .AllowAnonymous();
 
         group.MapPost("/verify-otp", async (
                 [FromBody] VerifyOtpRequest request,
                 IAuthService authService,
-                ITenantResolver tenantResolver,
+                IAuthCookieService authCookies,
                 HttpContext context,
                 CancellationToken cancellationToken) =>
             {
-                var tenantId = await tenantResolver.ResolveSkpdIdAsync(context, cancellationToken);
                 var ipAddress = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
                 var userAgent = context.Request.Headers.UserAgent.ToString();
 
                 var result = await authService.VerifyOtpAndLoginAsync(
-                    request, tenantId, ipAddress, userAgent, cancellationToken);
+                    request, null, ipAddress, userAgent, cancellationToken);
 
                 if (result.IsSuccess)
                 {
                     var response = result.Response!;
 
-                    SetTokenCookies(context, response);
+                    authCookies.SetTokenCookies(context.Response, response);
 
-                    return Results.Ok(new
-                    {
-                        status = "success",
-                        message = "Login berhasil",
-                        data = new
-                        {
-                            username = response.Username,
-                            skpdId = response.SkpdId,
-                            expiresAtUtc = response.ExpiresAtUtc
-                        }
-                    });
+                    return Results.Ok(new BrowserLoginResponse(
+                        "success",
+                        "Login berhasil",
+                        new BrowserSessionData(response.Username, response.SkpdId, response.ExpiresAtUtc)));
                 }
 
                 return Results.Json(
@@ -100,14 +100,16 @@ public static class AuthEndpoints
                     statusCode: StatusCodes.Status401Unauthorized);
             })
             .WithName("VerifyOtp")
+            .RequireRateLimiting("AuthPolicy")
             .AllowAnonymous();
 
         group.MapPost("/refresh", async (
                 IAuthService authService,
+                IAuthCookieService authCookies,
                 HttpContext context,
                 CancellationToken cancellationToken) =>
             {
-                var refreshToken = context.Request.Cookies["refreshToken"];
+                var refreshToken = authCookies.GetRefreshToken(context.Request);
 
                 if (string.IsNullOrEmpty(refreshToken))
                 {
@@ -120,9 +122,6 @@ public static class AuthEndpoints
 
                 if (response is null)
                 {
-                    // Clear invalid cookies
-                    ClearTokenCookies(context);
-
                     return Results.Json(
                         new
                         {
@@ -132,7 +131,7 @@ public static class AuthEndpoints
                         statusCode: StatusCodes.Status401Unauthorized);
                 }
 
-                SetTokenCookies(context, response);
+                authCookies.SetTokenCookies(context.Response, response);
 
                 return Results.Ok(new
                 {
@@ -212,7 +211,7 @@ public static class AuthEndpoints
                             ?? "";
 
                 var skpdIdClaim = user.FindFirst("skpd_id")?.Value;
-                int? skpdId = !string.IsNullOrEmpty(skpdIdClaim) ? int.Parse(skpdIdClaim) : null;
+                int? skpdId = int.TryParse(skpdIdClaim, out var parsedSkpdId) ? parsedSkpdId : null;
                 var roles = user.FindAll("role")
                     .Select(c => c.Value)
                     .Distinct(StringComparer.OrdinalIgnoreCase)
@@ -222,22 +221,34 @@ public static class AuthEndpoints
                 // tanpa operator harus logout/login ulang
                 var permissions = await penggunaService.GetPermissionsAsync(userIdLong, skpdId, cancellationToken);
 
-                return Results.Ok(new
-                {
+                return Results.Ok(new CurrentUserResponse(
                     userId,
                     username,
                     skpdId,
                     roles,
                     permissions,
-                    isSuperAdmin = permissions.Contains("manage_all")
-                });
+                    permissions.Contains("manage_all")));
             })
             .WithName("GetMe")
             .RequireAuthorization();
 
-        group.MapPost("/logout", (HttpContext context) =>
+        group.MapPost("/logout", async (
+                IAuthService authService,
+                IAuthCookieService authCookies,
+                HttpContext context,
+                CancellationToken cancellationToken) =>
             {
-                ClearTokenCookies(context);
+                var refreshToken = authCookies.GetRefreshToken(context.Request);
+                if (!string.IsNullOrWhiteSpace(refreshToken))
+                {
+                    await authService.LogoutAsync(
+                        refreshToken,
+                        context.Connection.RemoteIpAddress?.ToString() ?? "unknown",
+                        context.Request.Headers.UserAgent.ToString(),
+                        cancellationToken);
+                }
+
+                authCookies.ClearTokenCookies(context.Response);
 
                 return Results.Ok(new
                 {
@@ -249,37 +260,6 @@ public static class AuthEndpoints
             .AllowAnonymous();
 
         return app;
-    }
-
-    private static void SetTokenCookies(HttpContext context, LoginResponse response)
-    {
-        var isProduction = !string.Equals(
-            Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT"),
-            "Development", StringComparison.OrdinalIgnoreCase);
-
-        context.Response.Cookies.Append("accessToken", response.AccessToken, new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = isProduction,
-            SameSite = SameSiteMode.Lax,
-            Path = "/",
-            Expires = response.ExpiresAtUtc
-        });
-
-        context.Response.Cookies.Append("refreshToken", response.RefreshToken, new CookieOptions
-        {
-            HttpOnly = true,
-            Secure = isProduction,
-            SameSite = SameSiteMode.Lax,
-            Path = "/api/v1/auth",  // Only sent to auth endpoints
-            Expires = response.RefreshTokenExpiresAtUtc
-        });
-    }
-
-    private static void ClearTokenCookies(HttpContext context)
-    {
-        context.Response.Cookies.Delete("accessToken", new CookieOptions { Path = "/" });
-        context.Response.Cookies.Delete("refreshToken", new CookieOptions { Path = "/api/v1/auth" });
     }
 
     private static string MaskEmail(string email)

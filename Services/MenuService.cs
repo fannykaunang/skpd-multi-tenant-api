@@ -362,7 +362,7 @@ public sealed class MenuService(IMySqlConnectionFactory connectionFactory) : IMe
             {
                 cmd.Parameters.AddWithValue($"@id{i}", items[i].Id);
                 cmd.Parameters.AddWithValue($"@pid{i}", items[i].ParentId.HasValue
-                    ? items[i].ParentId.Value
+                    ? (object)items[i].ParentId.GetValueOrDefault()
                     : DBNull.Value);
                 cmd.Parameters.AddWithValue($"@so{i}", items[i].SortOrder);
             }

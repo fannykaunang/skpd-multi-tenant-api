@@ -13,11 +13,16 @@ public static class MenuEndpoints
         // GET /api/v1/menus/public?skpdId={skpdId}
         // Returns the latest menu for a SKPD with its nested items.
         app.MapGet("/api/v1/menus/public", async (
-            int skpdId,
+            string host,
+            ITenantResolver tenantResolver,
             IMenuService service,
             CancellationToken ct) =>
         {
-            var menus = await service.GetAllAsync(skpdId, ct);
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var menus = await service.GetAllAsync(skpdId.Value, ct);
             var selected = menus.FirstOrDefault();
             if (selected is null)
                 return Results.NotFound(new { status = "error", message = "Menu tidak ditemukan." });
