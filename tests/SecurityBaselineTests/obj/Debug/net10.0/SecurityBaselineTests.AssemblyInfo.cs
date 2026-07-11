@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("SecurityBaselineTests")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Debug")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+0eb8c4825c0d52d69d4f3c12d9ad1604ceae2834")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+1823ad704fa1cf3f74401ec07a565c7db676fd57")]
 [assembly: System.Reflection.AssemblyProductAttribute("SecurityBaselineTests")]
 [assembly: System.Reflection.AssemblyTitleAttribute("SecurityBaselineTests")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]
