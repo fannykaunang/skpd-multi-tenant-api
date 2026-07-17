@@ -61,11 +61,34 @@ public sealed record PublicRenderSectionSnapshot(
 public sealed record PublicRenderBrowserResult(
     string Url,
     string FinalPath,
+    string FinalHostname,
+    string NewsNavigationPath,
+    string CanonicalUrl,
+    string OpenGraphUrl,
+    bool InternalPrefixLeaked,
     string ScreenshotPath,
     IReadOnlyList<string> ExpectedTexts,
     IReadOnlyList<string> MissingTexts)
 {
-    public bool Pass => MissingTexts.Count == 0;
+    public bool Pass => MissingTexts.Count == 0
+        && FinalPath == "/"
+        && Uri.TryCreate(Url, UriKind.Absolute, out var publicUri)
+        && FinalHostname == publicUri.Host
+        && NewsNavigationPath == "/berita"
+        && !InternalPrefixLeaked
+        && SamePublicUrl(CanonicalUrl, Url)
+        && SamePublicUrl(OpenGraphUrl, Url);
+
+    private static bool SamePublicUrl(string left, string right)
+    {
+        return Uri.TryCreate(left, UriKind.Absolute, out var leftUri)
+            && Uri.TryCreate(right, UriKind.Absolute, out var rightUri)
+            && string.Equals(leftUri.Scheme, rightUri.Scheme, StringComparison.OrdinalIgnoreCase)
+            && string.Equals(leftUri.Host, rightUri.Host, StringComparison.OrdinalIgnoreCase)
+            && leftUri.Port == rightUri.Port
+            && string.Equals(leftUri.AbsolutePath.TrimEnd('/'), rightUri.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal)
+            && string.Equals(leftUri.Query, rightUri.Query, StringComparison.Ordinal);
+    }
 }
 
 public sealed record PublicRenderQaAccount(
@@ -90,7 +113,10 @@ internal static class PublicRenderConfigQaRunner
 
     private const string TenantCode = "QA_RENDER";
     private const string TenantName = "QA Render Contract SKPD";
-    private const string TenantDomain = "qa-render-contract.local.test";
+    private const string TenantDomain = "qa-render-contract.merauke.go.id";
+    private const string UnknownTenantDomain = "qa-unknown.merauke.go.id";
+    private const string InactiveTenantDomain = "qa-inactive.merauke.go.id";
+    private const string DeletedTenantDomain = "qa-deleted.merauke.go.id";
     private const string TemplateCode = "qa-render-contract-template";
     private const string TemplateName = "QA Render Contract Template";
     private const string TemplateFallbackSection = "QA_RENDER_TEMPLATE_FALLBACK";
@@ -122,6 +148,7 @@ internal static class PublicRenderConfigQaRunner
         var registry = LoadFrontendRegistry(options.FrontendRoot);
 
         var checks = new List<PublicRenderCheck>();
+        await ValidateFrontendTenantRoutingAsync(options, checks, cancellationToken);
         await MutateHeroThroughApiAsync(
             connection,
             seed,
@@ -176,6 +203,9 @@ internal static class PublicRenderConfigQaRunner
         string publicHost,
         CancellationToken cancellationToken)
     {
+        if (!string.Equals(publicHost, TenantDomain, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException($"Public render smoke FASE 3 harus memakai host QA resmi {TenantDomain}.");
+
         var slug = NormalizeHostToSlug(publicHost);
         var skpdId = await EnsureSkpdAsync(connection, slug, cancellationToken);
         var templateId = await EnsureTemplateAsync(connection, cancellationToken);
@@ -246,8 +276,75 @@ internal static class PublicRenderConfigQaRunner
             cancellationToken);
 
         await EnsureHeroSettingsAsync(connection, skpdId, cancellationToken);
+        await EnsureUnavailableTenantAsync(connection, "QA_RENDER_INACTIVE", "qa-inactive", InactiveTenantDomain, false, false, cancellationToken);
+        await EnsureUnavailableTenantAsync(connection, "QA_RENDER_DELETED", "qa-deleted", DeletedTenantDomain, true, true, cancellationToken);
 
         return new PublicRenderSeedInfo(skpdId, templateId, slug, TenantDomain, TenantName);
+    }
+
+    private static async Task EnsureUnavailableTenantAsync(
+        MySqlConnection connection,
+        string code,
+        string slug,
+        string domain,
+        bool isActive,
+        bool isDeleted,
+        CancellationToken cancellationToken)
+    {
+        var id = await ExecuteScalarAsync<int?>(
+            connection,
+            "SELECT id FROM skpd WHERE kode = @code OR domain = @domain LIMIT 1",
+            new Dictionary<string, object?> { ["@code"] = code, ["@domain"] = domain },
+            cancellationToken);
+
+        if (id.HasValue)
+        {
+            await ExecuteNonQueryAsync(
+                connection,
+                """
+                UPDATE skpd
+                SET kode = @code,
+                    nama = @name,
+                    slug = @slug,
+                    domain = @domain,
+                    is_active = @isActive,
+                    deleted_at = CASE WHEN @isDeleted = 1 THEN UTC_TIMESTAMP() ELSE NULL END,
+                    updated_at = UTC_TIMESTAMP()
+                WHERE id = @id
+                """,
+                new Dictionary<string, object?>
+                {
+                    ["@id"] = id.Value,
+                    ["@code"] = code,
+                    ["@name"] = $"{code} SKPD",
+                    ["@slug"] = slug,
+                    ["@domain"] = domain,
+                    ["@isActive"] = isActive,
+                    ["@isDeleted"] = isDeleted,
+                },
+                cancellationToken);
+            return;
+        }
+
+        await ExecuteNonQueryAsync(
+            connection,
+            """
+            INSERT INTO skpd
+                (kode, nama, slug, domain, primary_color, secondary_color, theme_type, layout_type, is_active, created_at, updated_at, deleted_at)
+            VALUES
+                (@code, @name, @slug, @domain, '#005BAC', '#F9B233', 'qa', 'default', @isActive, UTC_TIMESTAMP(), UTC_TIMESTAMP(),
+                 CASE WHEN @isDeleted = 1 THEN UTC_TIMESTAMP() ELSE NULL END)
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@code"] = code,
+                ["@name"] = $"{code} SKPD",
+                ["@slug"] = slug,
+                ["@domain"] = domain,
+                ["@isActive"] = isActive,
+                ["@isDeleted"] = isDeleted,
+            },
+            cancellationToken);
     }
 
     private static async Task<int> EnsureSkpdAsync(
@@ -812,7 +909,11 @@ internal static class PublicRenderConfigQaRunner
         var profileDir = Path.Combine(Path.GetTempPath(), $"public-render-config-smoke-{Guid.NewGuid():N}");
         Directory.CreateDirectory(profileDir);
 
-        using var chromeProcess = StartChrome(chromePath, port, profileDir);
+        using var chromeProcess = StartChrome(
+            chromePath,
+            port,
+            profileDir,
+            new[] { options.PublicHost, UnknownTenantDomain, InactiveTenantDomain, DeletedTenantDomain });
         try
         {
             await WaitForChromeAsync(port, cancellationToken);
@@ -849,16 +950,48 @@ internal static class PublicRenderConfigQaRunner
                 throw new InvalidOperationException($"Gagal memicu revalidate dashboard hero: {saveResult}.");
             await Task.Delay(5000, cancellationToken);
 
-            var url = $"{options.FrontendBaseUrl.TrimEnd('/')}/{Uri.EscapeDataString(options.PublicHost)}";
+            var url = BuildHostBasedUrl(options.FrontendBaseUrl, options.PublicHost, "/");
             await cdp.SendAsync("Page.navigate", new Dictionary<string, object?> { ["url"] = url }, cancellationToken);
             await Task.Delay(5000, cancellationToken);
 
             var finalUrl = await EvaluateStringAsync(cdp, "location.href", cancellationToken);
+            var finalHostname = await EvaluateStringAsync(cdp, "location.hostname", cancellationToken);
+            var canonicalUrl = await EvaluateStringAsync(
+                cdp,
+                "document.querySelector('link[rel=\"canonical\"]')?.href || ''",
+                cancellationToken);
+            var openGraphUrl = await EvaluateStringAsync(
+                cdp,
+                "document.querySelector('meta[property=\"og:url\"]')?.content || ''",
+                cancellationToken);
             var bodyText = await EvaluateStringAsync(
                 cdp,
                 "(document.body.textContent || '').replace(/\\s+/g, ' ').trim()",
                 cancellationToken);
+            var publicLinks = await EvaluateStringAsync(
+                cdp,
+                "JSON.stringify(Array.from(document.querySelectorAll('a')).map((item) => item.getAttribute('href') || ''))",
+                cancellationToken);
             var screenshotPath = await SaveScreenshotAsync(cdp, options.ScreenshotDir, cancellationToken);
+
+            var clickResult = await EvaluateStringAsync(
+                cdp,
+                """
+                (() => {
+                  const link = Array.from(document.querySelectorAll('a')).find((item) => {
+                    const url = new URL(item.href, location.href);
+                    return url.hostname === location.hostname && url.pathname === '/berita';
+                  });
+                  if (!link) return 'missing-news-link';
+                  link.click();
+                  return 'clicked';
+                })()
+                """,
+                cancellationToken);
+            if (clickResult != "clicked")
+                throw new InvalidOperationException($"Gagal memicu client navigation tenant: {clickResult}.");
+            await Task.Delay(4000, cancellationToken);
+            var newsNavigationPath = NormalizePath(await EvaluateStringAsync(cdp, "location.href", cancellationToken));
 
             var expectedTexts = new[]
             {
@@ -875,6 +1008,13 @@ internal static class PublicRenderConfigQaRunner
             return new PublicRenderBrowserResult(
                 url,
                 NormalizePath(finalUrl),
+                finalHostname,
+                newsNavigationPath,
+                canonicalUrl,
+                openGraphUrl,
+                publicLinks.Contains("/tenant-site", StringComparison.OrdinalIgnoreCase)
+                    || canonicalUrl.Contains("/tenant-site", StringComparison.OrdinalIgnoreCase)
+                    || openGraphUrl.Contains("/tenant-site", StringComparison.OrdinalIgnoreCase),
                 screenshotPath,
                 expectedTexts,
                 missing);
@@ -915,6 +1055,37 @@ internal static class PublicRenderConfigQaRunner
 
             await cdp.SendAsync("Network.setCookie", payload, cancellationToken);
         }
+    }
+
+    private static async Task ValidateFrontendTenantRoutingAsync(
+        PublicRenderConfigQaOptions options,
+        List<PublicRenderCheck> checks,
+        CancellationToken cancellationToken)
+    {
+        await AddFrontendStatusCheckAsync(options, checks, options.PublicHost, "/", HttpStatusCode.OK, "Known tenant homepage", cancellationToken);
+        await AddFrontendStatusCheckAsync(options, checks, UnknownTenantDomain, "/", HttpStatusCode.NotFound, "Unknown tenant", cancellationToken);
+        await AddFrontendStatusCheckAsync(options, checks, InactiveTenantDomain, "/", HttpStatusCode.NotFound, "Inactive tenant", cancellationToken);
+        await AddFrontendStatusCheckAsync(options, checks, DeletedTenantDomain, "/", HttpStatusCode.NotFound, "Deleted tenant", cancellationToken);
+        await AddFrontendStatusCheckAsync(options, checks, options.PublicHost, "/foo", HttpStatusCode.NotFound, "Unknown tenant path", cancellationToken);
+        await AddFrontendStatusCheckAsync(options, checks, options.PublicHost, "/api/v1/auth/me", HttpStatusCode.NotFound, "Tenant API blocked", cancellationToken);
+        await AddFrontendStatusCheckAsync(options, checks, options.PublicHost, $"/tenant-site/{options.PublicHost}", HttpStatusCode.NotFound, "Direct internal route blocked", cancellationToken);
+    }
+
+    private static async Task AddFrontendStatusCheckAsync(
+        PublicRenderConfigQaOptions options,
+        List<PublicRenderCheck> checks,
+        string host,
+        string path,
+        HttpStatusCode expected,
+        string label,
+        CancellationToken cancellationToken)
+    {
+        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var client = new HttpClient(handler);
+        using var request = new HttpRequestMessage(HttpMethod.Get, $"{options.FrontendBaseUrl.TrimEnd('/')}{path}");
+        request.Headers.Host = host;
+        using var response = await client.SendAsync(request, cancellationToken);
+        AddCheck(checks, label, $"{(int)expected}", $"{(int)response.StatusCode}");
     }
 
     private static async Task<string> NavigateAndWaitAsync(
@@ -1010,6 +1181,11 @@ internal static class PublicRenderConfigQaRunner
         sb.AppendLine();
         sb.AppendLine($"URL: `{report.Browser.Url}`");
         sb.AppendLine($"Final path: `{report.Browser.FinalPath}`");
+        sb.AppendLine($"Final hostname: `{report.Browser.FinalHostname}`");
+        sb.AppendLine($"Client navigation: `{report.Browser.NewsNavigationPath}`");
+        sb.AppendLine($"Canonical: `{report.Browser.CanonicalUrl}`");
+        sb.AppendLine($"Open Graph URL: `{report.Browser.OpenGraphUrl}`");
+        sb.AppendLine($"Internal prefix leaked: `{report.Browser.InternalPrefixLeaked}`");
         sb.AppendLine($"Screenshot: `{report.Browser.ScreenshotPath}`");
         sb.AppendLine($"Missing text: {(report.Browser.MissingTexts.Count == 0 ? "-" : string.Join(", ", report.Browser.MissingTexts))}");
         sb.AppendLine($"Result: {PassFail(report.Browser.Pass)}");
@@ -1047,7 +1223,11 @@ internal static class PublicRenderConfigQaRunner
         return new FrontendRegistry(renderers, dataSources);
     }
 
-    private static Process StartChrome(string chromePath, int port, string profileDir)
+    private static Process StartChrome(
+        string chromePath,
+        int port,
+        string profileDir,
+        IReadOnlyList<string> mappedHosts)
     {
         var psi = new ProcessStartInfo
         {
@@ -1061,9 +1241,11 @@ internal static class PublicRenderConfigQaRunner
         psi.ArgumentList.Add($"--remote-debugging-port={port}");
         psi.ArgumentList.Add("--remote-allow-origins=*");
         psi.ArgumentList.Add("--disable-gpu");
+        psi.ArgumentList.Add("--no-proxy-server");
         psi.ArgumentList.Add("--no-first-run");
         psi.ArgumentList.Add("--no-default-browser-check");
         psi.ArgumentList.Add("--hide-scrollbars");
+        psi.ArgumentList.Add($"--host-resolver-rules={string.Join(',', mappedHosts.Select(host => $"MAP {host} 127.0.0.1"))}");
         psi.ArgumentList.Add($"--window-size={ViewportWidth},{ViewportHeight}");
         psi.ArgumentList.Add($"--user-data-dir={profileDir}");
         psi.ArgumentList.Add("about:blank");
@@ -1546,6 +1728,13 @@ internal static class PublicRenderConfigQaRunner
     private static string NormalizePath(string url)
     {
         return Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.AbsolutePath : url;
+    }
+
+    private static string BuildHostBasedUrl(string frontendBaseUrl, string hostname, string path)
+    {
+        var frontend = new Uri(frontendBaseUrl);
+        var builder = new UriBuilder(frontend.Scheme, hostname, frontend.Port, path);
+        return builder.Uri.AbsoluteUri;
     }
 
     private static string EscapePipe(string value) => value.Replace("|", "\\|", StringComparison.Ordinal);

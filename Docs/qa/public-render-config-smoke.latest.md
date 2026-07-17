@@ -1,9 +1,9 @@
 ﻿# Public Render Config QA
 
-Generated at: 2026-07-11 22.39.13 +09:00
+Generated at: 2026-07-12 01.31.38 +09:00
 API: `http://localhost:5102/api/v1`
 Frontend: `http://localhost:3005`
-Public host: `qa-render-contract.local.test`
+Public host: `qa-render-contract.merauke.go.id`
 Driver: Chrome CDP headless
 
 ## Seed
@@ -15,6 +15,13 @@ Template: `3` / `qa-render-contract-template`
 
 | Check | Expected | Actual | Result |
 | --- | --- | --- | --- |
+| Known tenant homepage | `200` | `200` | PASS |
+| Unknown tenant | `404` | `404` | PASS |
+| Inactive tenant | `404` | `404` | PASS |
+| Deleted tenant | `404` | `404` | PASS |
+| Unknown tenant path | `404` | `404` | PASS |
+| Tenant API blocked | `404` | `404` | PASS |
+| Direct internal route blocked | `404` | `404` | PASS |
 | Warm cache hero title | `QA Render Hero Marker` | `QA Render Hero Marker` | PASS |
 | Response status | `success` | `success` | PASS |
 | Tenant slug | `qa-render-contract` | `qa-render-contract` | PASS |
@@ -40,7 +47,7 @@ Template: `3` / `qa-render-contract-template`
 | Hero data title after cache invalidation | `QA Render Hero Cache Invalidated` | `QA Render Hero Cache Invalidated` | PASS |
 | About config marker | `QA_RENDER_CONFIG_MARKER` | `QA_RENDER_CONFIG_MARKER` | PASS |
 | News data shape | `array` | `array` | PASS |
-| Public host under test | `qa-render-contract.local.test` | `qa-render-contract.local.test` | PASS |
+| Public host under test | `qa-render-contract.merauke.go.id` | `qa-render-contract.merauke.go.id` | PASS |
 
 ## Sections
 
@@ -53,8 +60,13 @@ Template: `3` / `qa-render-contract-template`
 
 ## Browser
 
-URL: `http://localhost:3005/qa-render-contract.local.test`
-Final path: `/qa-render-contract.local.test`
+URL: `http://qa-render-contract.merauke.go.id:3005/`
+Final path: `/`
+Final hostname: `qa-render-contract.merauke.go.id`
+Client navigation: `/berita`
+Canonical: `http://qa-render-contract.merauke.go.id:3005/`
+Open Graph URL: `http://qa-render-contract.merauke.go.id:3005`
+Internal prefix leaked: `False`
 Screenshot: `E:\Web\skpd-multi-tenant\skpd-multi-tenant-api\Docs\qa\screenshots\public-render-config-qa-render-contract.png`
 Missing text: -
 Result: PASS

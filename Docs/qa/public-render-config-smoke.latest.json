@@ -1,17 +1,59 @@
 ﻿{
-  "GeneratedAt": "2026-07-11T22:39:13.2267719+09:00",
+  "GeneratedAt": "2026-07-12T01:31:38.4732541+09:00",
   "ApiBaseUrl": "http://localhost:5102/api/v1",
   "FrontendBaseUrl": "http://localhost:3005",
-  "PublicHost": "qa-render-contract.local.test",
+  "PublicHost": "qa-render-contract.merauke.go.id",
   "Driver": "Chrome CDP headless",
   "Seed": {
     "SkpdId": 33,
     "TemplateId": 3,
     "Slug": "qa-render-contract",
-    "Domain": "qa-render-contract.local.test",
+    "Domain": "qa-render-contract.merauke.go.id",
     "TenantName": "QA Render Contract SKPD"
   },
   "Checks": [
+    {
+      "Label": "Known tenant homepage",
+      "Expected": "200",
+      "Actual": "200",
+      "Pass": true
+    },
+    {
+      "Label": "Unknown tenant",
+      "Expected": "404",
+      "Actual": "404",
+      "Pass": true
+    },
+    {
+      "Label": "Inactive tenant",
+      "Expected": "404",
+      "Actual": "404",
+      "Pass": true
+    },
+    {
+      "Label": "Deleted tenant",
+      "Expected": "404",
+      "Actual": "404",
+      "Pass": true
+    },
+    {
+      "Label": "Unknown tenant path",
+      "Expected": "404",
+      "Actual": "404",
+      "Pass": true
+    },
+    {
+      "Label": "Tenant API blocked",
+      "Expected": "404",
+      "Actual": "404",
+      "Pass": true
+    },
+    {
+      "Label": "Direct internal route blocked",
+      "Expected": "404",
+      "Actual": "404",
+      "Pass": true
+    },
     {
       "Label": "Warm cache hero title",
       "Expected": "QA Render Hero Marker",
@@ -164,8 +206,8 @@
     },
     {
       "Label": "Public host under test",
-      "Expected": "qa-render-contract.local.test",
-      "Actual": "qa-render-contract.local.test",
+      "Expected": "qa-render-contract.merauke.go.id",
+      "Actual": "qa-render-contract.merauke.go.id",
       "Pass": true
     }
   ],
@@ -216,8 +258,13 @@
     }
   ],
   "Browser": {
-    "Url": "http://localhost:3005/qa-render-contract.local.test",
-    "FinalPath": "/qa-render-contract.local.test",
+    "Url": "http://qa-render-contract.merauke.go.id:3005/",
+    "FinalPath": "/",
+    "FinalHostname": "qa-render-contract.merauke.go.id",
+    "NewsNavigationPath": "/berita",
+    "CanonicalUrl": "http://qa-render-contract.merauke.go.id:3005/",
+    "OpenGraphUrl": "http://qa-render-contract.merauke.go.id:3005",
+    "InternalPrefixLeaked": false,
     "ScreenshotPath": "E:\\Web\\skpd-multi-tenant\\skpd-multi-tenant-api\\Docs\\qa\\screenshots\\public-render-config-qa-render-contract.png",
     "ExpectedTexts": [
       "QA Render Contract SKPD",

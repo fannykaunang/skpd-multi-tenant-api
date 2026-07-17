@@ -1,6 +1,6 @@
 ﻿# Section Contract Browser Smoke
 
-Generated at: 2026-07-11 22.38.50 +09:00
+Generated at: 2026-07-12 01.31.15 +09:00
 Driver: Chrome CDP headless
 Note: Sidebar groups are expanded before visual menu assertions.
 Frontend: `http://localhost:3005`

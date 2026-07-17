@@ -39,7 +39,7 @@ dotnet run --project tools\SectionContractRoleQa\SectionContractRoleQa.csproj --
 Opsi public render-config smoke jika host/port/path berbeda:
 
 ```powershell
-dotnet run --project tools\SectionContractRoleQa\SectionContractRoleQa.csproj -- --public-render-smoke --api-base http://localhost:5102/api/v1 --frontend-base http://localhost:3005 --public-host qa-render-contract.local.test --chrome-path "C:\Program Files\Google\Chrome\Application\chrome.exe"
+dotnet run --project tools\SectionContractRoleQa\SectionContractRoleQa.csproj -- --public-render-smoke --api-base http://localhost:5102/api/v1 --frontend-base http://localhost:3005 --public-host qa-render-contract.merauke.go.id --chrome-path "C:\Program Files\Google\Chrome\Application\chrome.exe"
 ```
 
 Tool ini menyiapkan tiga role dan user QA nyata di database:
@@ -62,7 +62,7 @@ Alur pengujian:
    - `GET /template-sections`
    - `GET /skpd-hero-settings`
 8. Jika `--browser-smoke` dipakai, tool meluncurkan Chrome headless via CDP, memasang cookie auth nyata dari backend, membuka dashboard aktual, expand grup sidebar, lalu mengecek sidebar menu dan redirect client-side.
-9. Jika `--public-render-smoke` dipakai, tool menyiapkan tenant QA publik `qa-render-contract`, template, `section_definitions`, `template_sections`, `skpd_sections`, dan hero settings deterministik. Tool lalu memanggil `/public/render-config?host=qa-render-contract` untuk mengisi cache, login dengan akun QA permission `manage_skpd_hero_settings`, mengubah hero lewat endpoint admin nyata, fetch render-config ulang, memastikan renderer/data source terdaftar di registry frontend, membuka halaman publik tenant, dan mencari marker konten hasil invalidasi cache.
+9. Jika `--public-render-smoke` dipakai, tool menyiapkan tenant exact-domain `qa-render-contract.merauke.go.id` beserta fixture inactive/deleted, template, section, dan hero settings deterministik. Tool memvalidasi 404 unknown/inactive/deleted, memanggil render-config exact host untuk mengisi cache, mengubah hero melalui endpoint admin nyata, memastikan renderer/data source terdaftar, lalu membuka URL host-based memakai Chrome host resolver. Browser memeriksa marker cache terbaru, canonical/OG publik, tidak adanya link `/tenant-site`, dan client navigation App Router ke `/berita`.
 
 Catatan: tool sengaja menanam OTP langsung agar QA tidak bergantung pada SMTP. Token dan cookie tetap diterbitkan oleh endpoint auth backend.
 

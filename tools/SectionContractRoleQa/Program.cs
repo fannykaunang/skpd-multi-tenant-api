@@ -670,7 +670,7 @@ record QaOptions(
             BrowserReportPath: map.GetValueOrDefault("browser-report", Path.Combine("Docs", "qa", "section-contract-browser-smoke.latest.md")),
             BrowserJsonPath: map.GetValueOrDefault("browser-json", Path.Combine("Docs", "qa", "section-contract-browser-smoke.latest.json")),
             BrowserScreenshotDir: map.GetValueOrDefault("browser-screenshot-dir", Path.Combine("Docs", "qa", "screenshots")),
-            PublicRenderHost: map.GetValueOrDefault("public-host", "qa-render-contract.local.test"),
+            PublicRenderHost: map.GetValueOrDefault("public-host", "qa-render-contract.merauke.go.id"),
             PublicRenderReportPath: map.GetValueOrDefault("public-render-report", Path.Combine("Docs", "qa", "public-render-config-smoke.latest.md")),
             PublicRenderJsonPath: map.GetValueOrDefault("public-render-json", Path.Combine("Docs", "qa", "public-render-config-smoke.latest.json")),
             PublicRenderScreenshotDir: map.GetValueOrDefault("public-render-screenshot-dir", Path.Combine("Docs", "qa", "screenshots")),
