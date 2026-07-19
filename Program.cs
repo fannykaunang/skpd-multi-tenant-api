@@ -428,6 +428,7 @@ builder.Services.AddScoped<ISettingHeroSlideService, SettingHeroSlideService>();
 builder.Services.AddSingleton<IPublicRenderConfigCache, PublicRenderConfigCache>();
 builder.Services.AddScoped<IPublicRenderConfigService, PublicRenderConfigService>();
 builder.Services.AddScoped<IPublicRenderConfigInvalidator, PublicRenderConfigInvalidator>();
+builder.Services.AddScoped<IPublicSitemapService, PublicSitemapService>();
 builder.Services.AddScoped<ISectionDefinitionService, SectionDefinitionService>();
 
 var app = builder.Build();
@@ -493,6 +494,7 @@ app.MapLoginAttemptIpEndpoints();
 app.MapPageEndpoints();
 app.MapSettingHeroSlideEndpoints();
 app.MapPublicRenderConfigEndpoints();
+app.MapPublicSitemapEndpoints();
 app.MapSectionDefinitionEndpoints();
 
 app.Run();
