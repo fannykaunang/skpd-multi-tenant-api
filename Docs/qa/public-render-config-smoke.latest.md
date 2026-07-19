@@ -1,6 +1,6 @@
 ﻿# Public Render Config QA
 
-Generated at: 2026-07-19 18.58.08 +09:00
+Generated at: 2026-07-19 20.21.27 +09:00
 API: `http://localhost:5102/api/v1`
 Frontend: `http://localhost:3005`
 Public host: `qa-render-contract.merauke.go.id`

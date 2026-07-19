@@ -1,5 +1,5 @@
 ﻿{
-  "GeneratedAt": "2026-07-19T18:57:15.6905303+09:00",
+  "GeneratedAt": "2026-07-19T20:20:38.9851646+09:00",
   "FrontendBaseUrl": "http://localhost:3005",
   "ApiBaseUrl": "http://localhost:5102/api/v1",
   "Driver": "Chrome CDP headless",

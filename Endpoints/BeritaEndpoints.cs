@@ -15,6 +15,48 @@ public static class BeritaEndpoints
             .RequireRateLimiting("PublicPolicy")
             .AllowAnonymous();
 
+        publicGroup.MapGet("/paged", async (
+            string? host,
+            string? categorySlug,
+            HttpContext httpContext,
+            ITenantResolver tenantResolver,
+            IBeritaService service,
+            CancellationToken cancellationToken) =>
+        {
+            if (!PublicBeritaPaginationValidator.TryValidate(
+                    GetQueryValue(httpContext, "page"),
+                    GetQueryValue(httpContext, "pageSize"),
+                    out var pagination,
+                    out var validationError))
+            {
+                return Results.BadRequest(validationError);
+            }
+
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host ?? string.Empty, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var result = await service.GetPublishedPagedAsync(
+                skpdId.Value,
+                pagination.Page,
+                pagination.PageSize,
+                categorySlug,
+                cancellationToken);
+            if (result is null)
+            {
+                return Results.NotFound(new
+                {
+                    code = "category_not_found",
+                    message = "Kategori tidak ditemukan."
+                });
+            }
+
+            SetPublicCacheHeaders(httpContext);
+            return Results.Ok(result);
+        });
+
+        // Deprecated compatibility endpoint. Canonical public list is
+        // GET /api/v1/public/berita/paged?host={exact-host}&page=1&pageSize=12.
         publicGroup.MapGet("/", async (
             string host,
             int? categoryId,
@@ -33,7 +75,8 @@ public static class BeritaEndpoints
             var items = await service.GetPublishedAsync(
                 skpdId.Value, categoryId, page, pageSize, cancellationToken);
             return Results.Ok(items);
-        });
+        })
+        .WithMetadata(new ObsoleteAttribute("Use GET /api/v1/public/berita/paged."));
 
         publicGroup.MapGet("/slug/{slug}", async (
             string slug,
@@ -50,6 +93,8 @@ public static class BeritaEndpoints
             return item is null ? Results.NotFound() : Results.Ok(item);
         });
 
+        // Deprecated compatibility endpoint. Canonical public category list is
+        // GET /api/v1/public/berita/paged?host={exact-host}&categorySlug={slug}.
         publicGroup.MapGet("/category/{categorySlug}", async (
             string categorySlug,
             string host,
@@ -68,7 +113,8 @@ public static class BeritaEndpoints
             var items = await service.GetByCategorySlugAsync(
                 skpdId.Value, categorySlug, pageNumber, take, cancellationToken);
             return Results.Ok(items);
-        });
+        })
+        .WithMetadata(new ObsoleteAttribute("Use GET /api/v1/public/berita/paged with categorySlug."));
 
         publicGroup.MapPost("/{id:long}/view", async (
             long id,
@@ -451,5 +497,17 @@ public static class BeritaEndpoints
         }).RequireAuthorization();
 
         return app;
+    }
+
+    private static string? GetQueryValue(HttpContext httpContext, string key)
+    {
+        return httpContext.Request.Query.TryGetValue(key, out var values)
+            ? values.FirstOrDefault()
+            : null;
+    }
+
+    private static void SetPublicCacheHeaders(HttpContext httpContext)
+    {
+        httpContext.Response.Headers.CacheControl = "public, max-age=60";
     }
 }

@@ -7,6 +7,7 @@ public interface IBeritaService
 {
     Task<IReadOnlyList<Berita>> GetAllAsync(BeritaQueryParams queryParams, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<Berita>> GetPublishedAsync(int skpdId, int? categoryId, int page, int pageSize, CancellationToken cancellationToken = default);
+    Task<PublicBeritaPagedResult?> GetPublishedPagedAsync(int skpdId, int page, int pageSize, string? categorySlug, CancellationToken cancellationToken = default);
     Task<Berita?> GetByIdAsync(long id, CancellationToken cancellationToken = default);
     Task<Berita?> GetPublishedByIdAsync(long id, int skpdId, CancellationToken cancellationToken = default);
     Task<Berita?> GetBySlugAsync(string slug, int skpdId, CancellationToken cancellationToken = default);
@@ -21,6 +22,8 @@ public interface IBeritaService
 
 public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : IBeritaService
 {
+    internal const int RenderConfigNewsMaxLimit = 24;
+
     public Task<IReadOnlyList<Berita>> GetPublishedAsync(
         int skpdId,
         int? categoryId,
@@ -35,6 +38,50 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
             Page = page,
             PageSize = pageSize
         }, cancellationToken);
+
+    public async Task<PublicBeritaPagedResult?> GetPublishedPagedAsync(
+        int skpdId,
+        int page,
+        int pageSize,
+        string? categorySlug,
+        CancellationToken cancellationToken = default)
+    {
+        await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
+        var normalizedCategorySlug = NormalizeCategorySlug(categorySlug);
+        if (normalizedCategorySlug is not null
+            && !await CategoryExistsAsync(connection, skpdId, normalizedCategorySlug, cancellationToken))
+        {
+            return null;
+        }
+
+        var totalItems = await CountPublishedCardsAsync(
+            connection,
+            skpdId,
+            normalizedCategorySlug,
+            cancellationToken);
+        var totalPages = totalItems == 0
+            ? 0
+            : (long)Math.Ceiling(totalItems / (double)pageSize);
+        var offset = checked((long)(page - 1) * pageSize);
+        var items = await GetPublishedCardsAsync(
+            connection,
+            skpdId,
+            pageSize,
+            offset,
+            normalizedCategorySlug,
+            cancellationToken);
+
+        return new PublicBeritaPagedResult
+        {
+            Items = items,
+            Page = page,
+            PageSize = pageSize,
+            TotalItems = totalItems,
+            TotalPages = totalPages,
+            HasPrevious = page > 1,
+            HasNext = page < totalPages
+        };
+    }
 
     public async Task<IReadOnlyList<Berita>> GetAllAsync(BeritaQueryParams queryParams, CancellationToken cancellationToken = default)
     {
@@ -245,10 +292,14 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
                                 LEFT JOIN users u ON b.created_by = u.id
                                 INNER JOIN categories c ON b.category_id = c.id
                                 WHERE b.skpd_id = @skpdId 
+                                  AND c.skpd_id = b.skpd_id
                                   AND c.slug = @categorySlug 
                                   AND b.deleted_at IS NULL
                                   AND b.status = 'published'
-                                ORDER BY b.published_at DESC
+                                ORDER BY (b.published_at IS NULL) ASC,
+                                         b.published_at DESC,
+                                         b.created_at DESC,
+                                         b.id DESC
                                 LIMIT @limit OFFSET @offset";
 
         command.Parameters.AddWithValue("@skpdId", skpdId);
@@ -457,6 +508,139 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
             CreatedByName = GetNullableString(reader, "created_by_name"),
             CreatedAt = reader.GetDateTime("created_at"),
             UpdatedAt = GetNullableDateTime(reader, "updated_at")
+        };
+    }
+
+    internal static async Task<List<PublicBeritaCardDto>> GetPublishedCardsAsync(
+        MySqlConnection connection,
+        int skpdId,
+        int limit,
+        long offset,
+        string? categorySlug,
+        CancellationToken cancellationToken = default)
+    {
+        limit = Math.Clamp(limit, 1, PublicBeritaPaginationOptions.MaxPageSize);
+        var normalizedCategorySlug = NormalizeCategorySlug(categorySlug);
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT b.id, b.title, b.slug, b.excerpt, b.thumbnail_url,
+                   c.name AS category_name, b.published_at
+            {BuildPublicBeritaFromWhere(normalizedCategorySlug is not null)}
+            {PublicBeritaOrderBy()}
+            LIMIT @limit OFFSET @offset
+            """;
+        AddPublicBeritaParameters(command, skpdId, normalizedCategorySlug);
+        command.Parameters.AddWithValue("@limit", limit);
+        command.Parameters.AddWithValue("@offset", offset);
+
+        var items = new List<PublicBeritaCardDto>();
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken);
+        while (await reader.ReadAsync(cancellationToken))
+        {
+            items.Add(MapPublicBeritaCard(reader));
+        }
+
+        return items;
+    }
+
+    internal static async Task<List<PublicBeritaCardDto>> GetPublishedCardsForRenderConfigAsync(
+        MySqlConnection connection,
+        int skpdId,
+        int limit,
+        CancellationToken cancellationToken = default)
+    {
+        var take = Math.Clamp(limit, 1, RenderConfigNewsMaxLimit);
+        return await GetPublishedCardsAsync(connection, skpdId, take, 0, null, cancellationToken);
+    }
+
+    private static async Task<long> CountPublishedCardsAsync(
+        MySqlConnection connection,
+        int skpdId,
+        string? categorySlug,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"""
+            SELECT COUNT(*)
+            {BuildPublicBeritaFromWhere(categorySlug is not null)}
+            """;
+        AddPublicBeritaParameters(command, skpdId, categorySlug);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken));
+    }
+
+    private static async Task<bool> CategoryExistsAsync(
+        MySqlConnection connection,
+        int skpdId,
+        string categorySlug,
+        CancellationToken cancellationToken)
+    {
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT COUNT(*)
+            FROM categories
+            WHERE skpd_id = @skpdId
+              AND slug = @categorySlug
+            """;
+        command.Parameters.AddWithValue("@skpdId", skpdId);
+        command.Parameters.AddWithValue("@categorySlug", categorySlug);
+        return Convert.ToInt64(await command.ExecuteScalarAsync(cancellationToken)) > 0;
+    }
+
+    private static string BuildPublicBeritaFromWhere(bool filterByCategory) =>
+        filterByCategory
+            ? """
+              FROM berita b
+              INNER JOIN categories c
+                ON c.id = b.category_id
+               AND c.skpd_id = b.skpd_id
+              WHERE b.skpd_id = @skpdId
+                AND b.status = @status
+                AND b.deleted_at IS NULL
+                AND c.slug = @categorySlug
+              """
+            : """
+              FROM berita b
+              LEFT JOIN categories c
+                ON c.id = b.category_id
+               AND c.skpd_id = b.skpd_id
+              WHERE b.skpd_id = @skpdId
+                AND b.status = @status
+                AND b.deleted_at IS NULL
+              """;
+
+    private static string PublicBeritaOrderBy() =>
+        """
+        ORDER BY (b.published_at IS NULL) ASC,
+                 b.published_at DESC,
+                 b.created_at DESC,
+                 b.id DESC
+        """;
+
+    private static void AddPublicBeritaParameters(MySqlCommand command, int skpdId, string? categorySlug)
+    {
+        command.Parameters.AddWithValue("@skpdId", skpdId);
+        command.Parameters.AddWithValue("@status", "published");
+        if (categorySlug is not null)
+            command.Parameters.AddWithValue("@categorySlug", categorySlug);
+    }
+
+    private static string? NormalizeCategorySlug(string? categorySlug)
+    {
+        var normalized = categorySlug?.Trim();
+        return string.IsNullOrWhiteSpace(normalized) ? null : normalized;
+    }
+
+    private static PublicBeritaCardDto MapPublicBeritaCard(MySqlDataReader reader)
+    {
+        return new PublicBeritaCardDto
+        {
+            Id = reader.GetInt64("id"),
+            Title = reader.GetString("title"),
+            Slug = reader.GetString("slug"),
+            Excerpt = GetNullableString(reader, "excerpt"),
+            ThumbnailUrl = GetNullableString(reader, "thumbnail_url"),
+            CategoryName = GetNullableString(reader, "category_name"),
+            PublishedAt = GetNullableDateTime(reader, "published_at")
         };
     }
 

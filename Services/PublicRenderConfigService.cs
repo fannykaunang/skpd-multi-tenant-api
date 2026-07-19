@@ -445,65 +445,13 @@ public sealed class PublicRenderConfigService(
         return hero;
     }
 
-    private static async Task<List<PublicNewsItemDto>> GetNewsAsync(
+    private static async Task<List<PublicBeritaCardDto>> GetNewsAsync(
         MySqlConnection connection,
         int skpdId,
         int limit,
         CancellationToken ct)
     {
-        limit = ClampLimit(limit);
-
-        await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT b.id, b.skpd_id, s.nama AS skpd_nama, b.category_id,
-                   c.name AS category_name, b.title, b.slug, b.excerpt,
-                   b.content, b.thumbnail_url, b.galeri, b.status,
-                   b.is_highlight, b.is_commented, b.published_at,
-                   b.view_count, b.created_by, u.username AS created_by_name,
-                   b.created_at, b.updated_at
-            FROM berita b
-            LEFT JOIN skpd s ON s.id = b.skpd_id
-            LEFT JOIN users u ON u.id = b.created_by
-            LEFT JOIN categories c ON c.id = b.category_id
-            WHERE b.skpd_id = @skpdId
-              AND b.deleted_at IS NULL
-              AND b.status = 'published'
-            ORDER BY COALESCE(b.published_at, b.created_at) DESC, b.id DESC
-            LIMIT @limit
-            """;
-        cmd.Parameters.AddWithValue("@skpdId", skpdId);
-        cmd.Parameters.AddWithValue("@limit", limit);
-
-        var items = new List<PublicNewsItemDto>();
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        while (await reader.ReadAsync(ct))
-        {
-            items.Add(new PublicNewsItemDto
-            {
-                Id = reader.GetInt64("id"),
-                SkpdId = reader.GetInt32("skpd_id"),
-                SkpdNama = GetNullableString(reader, "skpd_nama"),
-                CategoryId = GetNullableInt(reader, "category_id"),
-                CategoryName = GetNullableString(reader, "category_name"),
-                Title = GetNullableString(reader, "title") ?? string.Empty,
-                Slug = GetNullableString(reader, "slug") ?? string.Empty,
-                Excerpt = GetNullableString(reader, "excerpt"),
-                Content = GetNullableString(reader, "content"),
-                ThumbnailUrl = GetNullableString(reader, "thumbnail_url"),
-                Galeri = GetNullableString(reader, "galeri"),
-                Status = GetNullableString(reader, "status") ?? "published",
-                IsHighlight = reader.GetBoolean("is_highlight"),
-                IsCommented = reader.GetBoolean("is_commented"),
-                PublishedAt = GetNullableDateTime(reader, "published_at"),
-                ViewCount = reader.GetInt64("view_count"),
-                CreatedBy = GetNullableLong(reader, "created_by"),
-                CreatedByName = GetNullableString(reader, "created_by_name"),
-                CreatedAt = reader.GetDateTime("created_at"),
-                UpdatedAt = GetNullableDateTime(reader, "updated_at")
-            });
-        }
-
-        return items;
+        return await BeritaService.GetPublishedCardsForRenderConfigAsync(connection, skpdId, limit, ct);
     }
 
     private static async Task<List<PublicMediaItemDto>> GetGalleryAsync(

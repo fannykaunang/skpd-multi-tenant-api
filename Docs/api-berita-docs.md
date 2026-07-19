@@ -10,6 +10,48 @@ Header: `Authorization: Bearer <your-jwt-token>`
 
 ---
 
+## Public Canonical: GET Berita Paged
+
+### Endpoint
+```
+GET /api/v1/public/berita/paged?host={exact-host}&page=1&pageSize=12
+GET /api/v1/public/berita/paged?host={exact-host}&page=1&pageSize=12&categorySlug=kegiatan
+```
+
+### Authorization
+Anonymous.
+
+### Catatan
+- Ini endpoint public canonical untuk list berita tenant.
+- Tenant berasal dari exact host resolution, bukan `skpdId` dari browser.
+- Response memakai DTO card ringan dan metadata pagination.
+- Endpoint array lama masih tersedia sementara untuk compatibility.
+
+### Response (200 OK)
+```json
+{
+  "items": [
+    {
+      "id": 10,
+      "title": "Judul berita",
+      "slug": "judul-berita",
+      "excerpt": "Ringkasan",
+      "thumbnailUrl": "/uploads/berita.jpg",
+      "categoryName": "Kegiatan",
+      "publishedAt": "2026-07-19T10:00:00"
+    }
+  ],
+  "page": 1,
+  "pageSize": 12,
+  "totalItems": 125,
+  "totalPages": 11,
+  "hasPrevious": false,
+  "hasNext": true
+}
+```
+
+---
+
 ## 1. GET All Berita (dengan filter & pagination)
 
 ### Endpoint
@@ -122,6 +164,9 @@ GET /api/v1/berita/1
 ---
 
 ## 3. GET Berita by Category Slug (Public)
+
+> Deprecated compatibility endpoint. Untuk consumer baru gunakan
+> `GET /api/v1/public/berita/paged?host={exact-host}&categorySlug={slug}`.
 
 ### Endpoint
 ```
