@@ -12,6 +12,7 @@ using Microsoft.AspNetCore.TestHost;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
 using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using MySqlConnector;
 using skpd_multi_tenant_api.Middleware;
@@ -229,6 +230,22 @@ public sealed class Phase1SecurityTests(SecurityDatabaseFixture fixture)
         var expiredCode = await otp.GenerateAndStoreAsync(connection, fixture.UserEmail, "login");
         time.Advance(TimeSpan.FromMinutes(6));
         Assert.False(await otp.VerifyAsync(connection, fixture.UserEmail, expiredCode, "login"));
+    }
+
+    [Fact]
+    public async Task EmailService_DisableSendSkipsSmtpDeliveryForQa()
+    {
+        var email = new EmailService(
+            Options.Create(new SmtpOptions
+            {
+                DisableSend = true,
+                Host = "smtp.invalid.local",
+                Port = 25,
+                From = "noreply@example.test",
+            }),
+            NullLogger<EmailService>.Instance);
+
+        await email.SendOtpAsync("qa@example.test", "123456");
     }
 
     private AuthService CreateAuthService(TimeProvider? timeProvider = null) => new(

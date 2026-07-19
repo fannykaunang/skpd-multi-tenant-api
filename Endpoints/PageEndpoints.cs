@@ -34,6 +34,29 @@ public static class PageEndpoints
         .RequireRateLimiting("PublicPolicy")
         .AllowAnonymous();
 
+        app.MapGet("/api/v1/public/pages/slug/{slug}", async (
+            string slug,
+            string host,
+            ITenantResolver tenantResolver,
+            IPageService service,
+            CancellationToken cancellationToken) =>
+        {
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, cancellationToken);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var item = await service.GetPublishedBySlugAsync(skpdId.Value, slug, cancellationToken);
+            if (item is null || !string.Equals(item.Status, "published", StringComparison.OrdinalIgnoreCase))
+            {
+                return Results.NotFound(new { status = "error", message = "Halaman tidak ditemukan." });
+            }
+
+            return Results.Ok(new { status = "success", data = item });
+        })
+        .WithTags("Pages")
+        .RequireRateLimiting("PublicPolicy")
+        .AllowAnonymous();
+
         var group = app.MapGroup("/api/v1/pages")
             .WithTags("Pages")
             .RequireAuthorization();

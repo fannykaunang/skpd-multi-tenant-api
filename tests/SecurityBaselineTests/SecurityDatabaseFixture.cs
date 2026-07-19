@@ -1,6 +1,8 @@
 using Microsoft.Extensions.Configuration;
 using MySqlConnector;
 using skpd_multi_tenant_api.Services;
+using System.Security.Cryptography;
+using System.Text;
 using Xunit;
 
 namespace SecurityBaselineTests;
@@ -104,8 +106,8 @@ public sealed class SecurityDatabaseFixture : IAsyncLifetime
         await InsertRefreshTokenAsync(connection, ConcurrentRefreshToken, false);
         await InsertRefreshTokenAsync(connection, RevokedRefreshToken, true);
         await InsertRefreshTokenAsync(connection, Phase1LogoutRefreshToken, false);
-        await InsertRefreshTokenAsync(connection, BeforeCutoffRefreshToken, false, expiryDays: 30);
-        await InsertRefreshTokenAsync(connection, AfterCutoffRefreshToken, false, expiryDays: 30);
+        await InsertRefreshTokenAsync(connection, BeforeCutoffRefreshToken, false, expiryDays: 30, storePlaintext: true);
+        await InsertRefreshTokenAsync(connection, AfterCutoffRefreshToken, false, expiryDays: 30, storePlaintext: true);
     }
 
     public async Task DisposeAsync()
@@ -211,16 +213,20 @@ public sealed class SecurityDatabaseFixture : IAsyncLifetime
         MySqlConnection connection,
         string tokenValue,
         bool revoked,
-        int expiryDays = 1)
+        int expiryDays = 1,
+        bool storePlaintext = false)
     {
         await using var token = connection.CreateCommand();
         token.CommandText = @"
             INSERT INTO refresh_tokens (user_id, token, expires_at, revoked)
             VALUES (@userId, @token, UTC_TIMESTAMP() + INTERVAL @expiryDays DAY, @revoked)";
         token.Parameters.AddWithValue("@userId", UserId);
-        token.Parameters.AddWithValue("@token", tokenValue);
+        token.Parameters.AddWithValue("@token", storePlaintext ? tokenValue : HashToken(tokenValue));
         token.Parameters.AddWithValue("@revoked", revoked ? 1 : 0);
         token.Parameters.AddWithValue("@expiryDays", expiryDays);
         await token.ExecuteNonQueryAsync();
     }
+
+    public static string HashToken(string token) =>
+        $"sha256:{Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(token))).ToLowerInvariant()}";
 }

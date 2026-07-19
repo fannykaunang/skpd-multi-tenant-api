@@ -17,6 +17,12 @@ public sealed class EmailService(IOptions<SmtpOptions> smtpOptions, ILogger<Emai
 
     public async Task SendOtpAsync(string toEmail, string otpCode, CancellationToken ct = default)
     {
+        if (_smtp.DisableSend)
+        {
+            logger.LogInformation("SMTP send disabled; OTP email skipped for {Email}.", toEmail);
+            return;
+        }
+
         var message = new MimeMessage();
         message.From.Add(new MailboxAddress("SKPD Kabupaten Merauke", _smtp.From));
         message.To.Add(MailboxAddress.Parse(toEmail));

@@ -1,9 +1,17 @@
 ﻿{
-  "GeneratedAt": "2026-07-12T01:31:15.698164+09:00",
+  "GeneratedAt": "2026-07-19T18:57:15.6905303+09:00",
   "FrontendBaseUrl": "http://localhost:3005",
   "ApiBaseUrl": "http://localhost:5102/api/v1",
   "Driver": "Chrome CDP headless",
-  "Note": "Sidebar groups are expanded before visual menu assertions.",
+  "Note": "QA permission profiles use same-origin browser auth before visual assertions.",
+  "QaRewritePreflight": {
+    "Label": "QA same-origin API rewrite preflight",
+    "FrontendStatus": 200,
+    "CsrfStatus": 200,
+    "PublicApiStatus": 401,
+    "FailureReason": "",
+    "Pass": true
+  },
   "AnonymousRedirectPath": "/auth/login?returnUrl=%2Fadmin%2Fberita",
   "SessionRecoveryPath": "/admin/skpd",
   "AdminRootRedirect": {
@@ -47,10 +55,43 @@
     {
       "Key": "sections-only",
       "User": {
+        "Id": "7",
         "Username": "qa_section_contract_sections",
+        "SkpdId": 1,
+        "Roles": [],
         "Permissions": [
           "manage_skpd_sections"
-        ]
+        ],
+        "IsSuperAdmin": false
+      },
+      "Auth": {
+        "CsrfStatus": 200,
+        "LoginStatus": 200,
+        "VerifyOtpStatus": 200,
+        "AuthMeStatus": 200,
+        "FinalPath": "/",
+        "Cookies": [
+          {
+            "Name": "skpd-access",
+            "Domain": "localhost",
+            "Path": "/",
+            "Secure": false,
+            "HttpOnly": true,
+            "SameSite": "Lax",
+            "HasExpiry": true
+          },
+          {
+            "Name": "skpd-csrf",
+            "Domain": "localhost",
+            "Path": "/",
+            "Secure": false,
+            "HttpOnly": true,
+            "SameSite": "Lax",
+            "HasExpiry": false
+          }
+        ],
+        "FailureReason": "",
+        "Pass": true
       },
       "DashboardPath": "/admin/dashboard",
       "Menu": {
@@ -134,10 +175,43 @@
     {
       "Key": "templates-only",
       "User": {
+        "Id": "8",
         "Username": "qa_section_contract_templates",
+        "SkpdId": 1,
+        "Roles": [],
         "Permissions": [
           "manage_templates"
-        ]
+        ],
+        "IsSuperAdmin": false
+      },
+      "Auth": {
+        "CsrfStatus": 200,
+        "LoginStatus": 200,
+        "VerifyOtpStatus": 200,
+        "AuthMeStatus": 200,
+        "FinalPath": "/",
+        "Cookies": [
+          {
+            "Name": "skpd-access",
+            "Domain": "localhost",
+            "Path": "/",
+            "Secure": false,
+            "HttpOnly": true,
+            "SameSite": "Lax",
+            "HasExpiry": true
+          },
+          {
+            "Name": "skpd-csrf",
+            "Domain": "localhost",
+            "Path": "/",
+            "Secure": false,
+            "HttpOnly": true,
+            "SameSite": "Lax",
+            "HasExpiry": false
+          }
+        ],
+        "FailureReason": "",
+        "Pass": true
       },
       "DashboardPath": "/admin/dashboard",
       "Menu": {
@@ -222,10 +296,43 @@
     {
       "Key": "hero-only",
       "User": {
+        "Id": "9",
         "Username": "qa_section_contract_hero",
+        "SkpdId": 1,
+        "Roles": [],
         "Permissions": [
           "manage_skpd_hero_settings"
-        ]
+        ],
+        "IsSuperAdmin": false
+      },
+      "Auth": {
+        "CsrfStatus": 200,
+        "LoginStatus": 200,
+        "VerifyOtpStatus": 200,
+        "AuthMeStatus": 200,
+        "FinalPath": "/",
+        "Cookies": [
+          {
+            "Name": "skpd-access",
+            "Domain": "localhost",
+            "Path": "/",
+            "Secure": false,
+            "HttpOnly": true,
+            "SameSite": "Lax",
+            "HasExpiry": true
+          },
+          {
+            "Name": "skpd-csrf",
+            "Domain": "localhost",
+            "Path": "/",
+            "Secure": false,
+            "HttpOnly": true,
+            "SameSite": "Lax",
+            "HasExpiry": false
+          }
+        ],
+        "FailureReason": "",
+        "Pass": true
       },
       "DashboardPath": "/admin/dashboard",
       "Menu": {

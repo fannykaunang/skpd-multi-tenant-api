@@ -37,6 +37,8 @@ public sealed record PublicRenderConfigQaReport(
 public sealed record PublicRenderSeedInfo(
     int SkpdId,
     int TemplateId,
+    int HeroSettingId,
+    int HeroSlideId,
     string Slug,
     string Domain,
     string TenantName);
@@ -67,10 +69,14 @@ public sealed record PublicRenderBrowserResult(
     string OpenGraphUrl,
     bool InternalPrefixLeaked,
     string ScreenshotPath,
+    bool InitialSlideHeadingVisible,
+    bool FinalSlideHeadingVisible,
     IReadOnlyList<string> ExpectedTexts,
     IReadOnlyList<string> MissingTexts)
 {
     public bool Pass => MissingTexts.Count == 0
+        && InitialSlideHeadingVisible
+        && FinalSlideHeadingVisible
         && FinalPath == "/"
         && Uri.TryCreate(Url, UriKind.Absolute, out var publicUri)
         && FinalHostname == publicUri.Host
@@ -83,29 +89,53 @@ public sealed record PublicRenderBrowserResult(
     {
         return Uri.TryCreate(left, UriKind.Absolute, out var leftUri)
             && Uri.TryCreate(right, UriKind.Absolute, out var rightUri)
-            && string.Equals(leftUri.Scheme, rightUri.Scheme, StringComparison.OrdinalIgnoreCase)
+            && IsHttpScheme(leftUri)
+            && IsHttpScheme(rightUri)
             && string.Equals(leftUri.Host, rightUri.Host, StringComparison.OrdinalIgnoreCase)
             && leftUri.Port == rightUri.Port
             && string.Equals(leftUri.AbsolutePath.TrimEnd('/'), rightUri.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal)
             && string.Equals(leftUri.Query, rightUri.Query, StringComparison.Ordinal);
     }
+
+    private static bool IsHttpScheme(Uri uri) =>
+        uri.Scheme.Equals(Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+        || uri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase);
 }
 
 public sealed record PublicRenderQaAccount(
     string Username,
-    string Email);
+    string Email,
+    string Password);
 
-public sealed record PublicRenderAuthSession(
-    IReadOnlyList<PublicRenderBrowserCookie> Cookies);
+public sealed record PublicRenderLoginResult(
+    int CsrfStatus = 0,
+    int LoginStatus = 0,
+    string? CsrfToken = null,
+    string? FailureReason = null);
 
-public sealed record PublicRenderBrowserCookie(
-    string Name,
-    string Value,
+public sealed record PublicRenderVerifyResult(
+    int VerifyOtpStatus = 0,
+    int AuthMeStatus = 0,
+    string? FinalPath = null,
+    string? FailureReason = null);
+
+public sealed record PublicRenderSaveButtonResult(
+    string Status,
     string Path,
-    bool HttpOnly,
-    bool Secure,
-    string? SameSite,
-    long? ExpiresAtUnixSeconds);
+    string Heading,
+    IReadOnlyList<string> Buttons);
+
+public sealed record PublicRenderSlideMutationResult(
+    int StatusCode,
+    string Body)
+{
+    public bool IsSuccessStatusCode => StatusCode is >= 200 and <= 299;
+}
+
+public sealed record PublicRenderHeadingResult(
+    bool Visible,
+    string Status,
+    string Text);
 
 internal static class PublicRenderConfigQaRunner
 {
@@ -125,6 +155,10 @@ internal static class PublicRenderConfigQaRunner
     private const string NewsSection = "QA_RENDER_NEWS";
     private const string HeroMarker = "QA Render Hero Marker";
     private const string CacheInvalidatedHeroMarker = "QA Render Hero Cache Invalidated";
+    private const string HeroSlideMarker = "QA Render Hero Slide Marker";
+    private const string CacheInvalidatedHeroSlideMarker = "QA Render Hero Slide Cache Invalidated";
+    private const string HeroSlideSubtitle = "QA render-config slider smoke";
+    private const string HeroSlideImageUrl = "/uploads/qa-render-hero-slide.jpg";
     private const string AboutMarker = "QA_RENDER_CONFIG_MARKER";
     private const int ViewportWidth = 1440;
     private const int ViewportHeight = 1000;
@@ -148,54 +182,60 @@ internal static class PublicRenderConfigQaRunner
         var registry = LoadFrontendRegistry(options.FrontendRoot);
 
         var checks = new List<PublicRenderCheck>();
-        await ValidateFrontendTenantRoutingAsync(options, checks, cancellationToken);
-        await MutateHeroThroughApiAsync(
-            connection,
-            seed,
-            options.ApiBaseUrl,
-            options.OtpHashKey,
-            HeroMarker,
-            "QA render-config public smoke",
-            cancellationToken);
+        IReadOnlyList<PublicRenderSectionSnapshot> sections = [];
+        PublicRenderBrowserResult? browser = null;
+        var cleanupCheckAdded = false;
 
-        var warmedRenderConfig = await FetchRenderConfigAsync(options.ApiBaseUrl, options.PublicHost, cancellationToken);
-        var warmedHero = warmedRenderConfig
-            .GetProperty("data")
-            .GetProperty("sections")
-            .EnumerateArray()
-            .First(item => GetString(item, "sectionCode") == HeroSection);
-        AddCheck(checks, "Warm cache hero title", HeroMarker, GetString(warmedHero.GetProperty("data"), "title"));
+        try
+        {
+            await ValidateFrontendTenantRoutingAsync(options, checks, cancellationToken);
+            await MutateHeroThroughApiAsync(
+                connection,
+                seed,
+                options.ApiBaseUrl,
+                options.OtpHashKey,
+                CacheInvalidatedHeroMarker,
+                "QA render-config parent cache invalidation",
+                cancellationToken);
 
-        var authSession = await MutateHeroThroughApiAsync(
-            connection,
-            seed,
-            options.ApiBaseUrl,
-            options.OtpHashKey,
-            CacheInvalidatedHeroMarker,
-            "QA render-config cache invalidation",
-            cancellationToken);
+            var warmedRenderConfig = await FetchRenderConfigAsync(options.ApiBaseUrl, options.PublicHost, cancellationToken);
+            var warmedHero = GetHeroSection(warmedRenderConfig);
+            AddCheck(
+                checks,
+                "Active slide title before browser mutation",
+                HeroSlideMarker,
+                GetActiveSlideTitle(warmedHero));
 
-        var renderConfig = await FetchRenderConfigAsync(options.ApiBaseUrl, options.PublicHost, cancellationToken);
-        var sections = ExtractSections(renderConfig);
-        ValidateRenderConfig(renderConfig, sections, registry, options.PublicHost, seed, CacheInvalidatedHeroMarker, checks);
+            sections = ExtractSections(warmedRenderConfig);
+            ValidateRenderConfig(warmedRenderConfig, sections, registry, options.PublicHost, seed, CacheInvalidatedHeroMarker, checks);
 
-        var browser = await RunBrowserSmokeAsync(options, authSession, cancellationToken);
+            browser = await RunBrowserSmokeAsync(connection, options, seed, checks, cancellationToken);
 
-        var report = new PublicRenderConfigQaReport(
-            DateTimeOffset.Now,
-            options.ApiBaseUrl,
-            options.FrontendBaseUrl,
-            options.PublicHost,
-            "Chrome CDP headless",
-            seed,
-            checks,
-            sections,
-            browser);
+            await RestoreQaHeroFixtureAsync(connection, options, seed, cancellationToken);
+            cleanupCheckAdded = true;
+            AddCheck(checks, "Fixture cleanup", "restored", await GetFixtureCleanupStatusAsync(connection, seed, cancellationToken));
 
-        await File.WriteAllTextAsync(options.JsonReportPath, JsonSerializer.Serialize(report, JsonOptions), Encoding.UTF8, cancellationToken);
-        await File.WriteAllTextAsync(options.ReportPath, BuildMarkdown(report), Encoding.UTF8, cancellationToken);
+            var report = new PublicRenderConfigQaReport(
+                DateTimeOffset.Now,
+                options.ApiBaseUrl,
+                options.FrontendBaseUrl,
+                options.PublicHost,
+                "Chrome CDP headless",
+                seed,
+                checks,
+                sections,
+                browser);
 
-        return report;
+            await File.WriteAllTextAsync(options.JsonReportPath, JsonSerializer.Serialize(report, JsonOptions), Encoding.UTF8, cancellationToken);
+            await File.WriteAllTextAsync(options.ReportPath, BuildMarkdown(report), Encoding.UTF8, cancellationToken);
+
+            return report;
+        }
+        finally
+        {
+            if (!cleanupCheckAdded)
+                await RestoreQaHeroFixtureAsync(connection, options, seed, CancellationToken.None);
+        }
     }
 
     private static async Task<PublicRenderSeedInfo> SeedAsync(
@@ -275,11 +315,12 @@ internal static class PublicRenderConfigQaRunner
             new { limit = 3 },
             cancellationToken);
 
-        await EnsureHeroSettingsAsync(connection, skpdId, cancellationToken);
+        var heroSettingId = await EnsureHeroSettingsAsync(connection, skpdId, cancellationToken);
+        var heroSlideId = await EnsureHeroSlideFixtureAsync(connection, heroSettingId, cancellationToken);
         await EnsureUnavailableTenantAsync(connection, "QA_RENDER_INACTIVE", "qa-inactive", InactiveTenantDomain, false, false, cancellationToken);
         await EnsureUnavailableTenantAsync(connection, "QA_RENDER_DELETED", "qa-deleted", DeletedTenantDomain, true, true, cancellationToken);
 
-        return new PublicRenderSeedInfo(skpdId, templateId, slug, TenantDomain, TenantName);
+        return new PublicRenderSeedInfo(skpdId, templateId, heroSettingId, heroSlideId, slug, TenantDomain, TenantName);
     }
 
     private static async Task EnsureUnavailableTenantAsync(
@@ -665,7 +706,7 @@ internal static class PublicRenderConfigQaRunner
             cancellationToken);
     }
 
-    private static async Task EnsureHeroSettingsAsync(
+    private static async Task<int> EnsureHeroSettingsAsync(
         MySqlConnection connection,
         int skpdId,
         CancellationToken cancellationToken)
@@ -679,7 +720,7 @@ internal static class PublicRenderConfigQaRunner
         var parameters = new Dictionary<string, object?>
         {
             ["@skpdId"] = skpdId,
-            ["@heroType"] = "image",
+            ["@heroType"] = "slider",
             ["@overlayOpacity"] = 0.2m,
             ["@height"] = "360px",
             ["@title"] = HeroMarker,
@@ -709,16 +750,103 @@ internal static class PublicRenderConfigQaRunner
                 """,
                 parameters,
                 cancellationToken);
-            return;
+            return id.Value;
         }
 
-        await ExecuteNonQueryAsync(
+        return await ExecuteScalarAsync<int>(
             connection,
             """
             INSERT INTO skpd_hero_settings
                 (skpd_id, hero_type, overlay_opacity, height, title, subtitle, background_image, video_url, is_active, created_at, updated_at)
             VALUES
-                (@skpdId, @heroType, @overlayOpacity, @height, @title, @subtitle, @backgroundImage, @videoUrl, @isActive, UTC_TIMESTAMP(), UTC_TIMESTAMP())
+                (@skpdId, @heroType, @overlayOpacity, @height, @title, @subtitle, @backgroundImage, @videoUrl, @isActive, UTC_TIMESTAMP(), UTC_TIMESTAMP());
+            SELECT LAST_INSERT_ID();
+            """,
+            parameters,
+            cancellationToken);
+    }
+
+    private static async Task<int> EnsureHeroSlideFixtureAsync(
+        MySqlConnection connection,
+        int heroSettingId,
+        CancellationToken cancellationToken)
+    {
+        await ExecuteNonQueryAsync(
+            connection,
+            """
+            UPDATE skpd_hero_slides
+            SET is_active = 0,
+                sort_order = CASE WHEN sort_order = 1 THEN 2 ELSE sort_order END,
+                updated_at = UTC_TIMESTAMP()
+            WHERE hero_setting_id = @heroSettingId
+            """,
+            new Dictionary<string, object?> { ["@heroSettingId"] = heroSettingId },
+            cancellationToken);
+
+        var id = await ExecuteScalarAsync<int?>(
+            connection,
+            """
+            SELECT id
+            FROM skpd_hero_slides
+            WHERE hero_setting_id = @heroSettingId
+              AND title IN (@initialTitle, @updatedTitle)
+            ORDER BY id ASC
+            LIMIT 1
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@heroSettingId"] = heroSettingId,
+                ["@initialTitle"] = HeroSlideMarker,
+                ["@updatedTitle"] = CacheInvalidatedHeroSlideMarker,
+            },
+            cancellationToken);
+
+        var parameters = new Dictionary<string, object?>
+        {
+            ["@heroSettingId"] = heroSettingId,
+            ["@imageUrl"] = HeroSlideImageUrl,
+            ["@title"] = HeroSlideMarker,
+            ["@subtitle"] = HeroSlideSubtitle,
+            ["@buttonText"] = null,
+            ["@buttonUrl"] = null,
+            ["@buttonTarget"] = "_self",
+            ["@textAlign"] = "middle-center",
+            ["@sortOrder"] = 1,
+            ["@isActive"] = 1,
+        };
+
+        if (id.HasValue)
+        {
+            parameters["@id"] = id.Value;
+            await ExecuteNonQueryAsync(
+                connection,
+                """
+                UPDATE skpd_hero_slides
+                SET image_url = @imageUrl,
+                    title = @title,
+                    subtitle = @subtitle,
+                    button_text = @buttonText,
+                    button_url = @buttonUrl,
+                    button_target = @buttonTarget,
+                    text_align = @textAlign,
+                    sort_order = @sortOrder,
+                    is_active = @isActive,
+                    updated_at = UTC_TIMESTAMP()
+                WHERE id = @id
+                """,
+                parameters,
+                cancellationToken);
+            return id.Value;
+        }
+
+        return await ExecuteScalarAsync<int>(
+            connection,
+            """
+            INSERT INTO skpd_hero_slides
+                (hero_setting_id, image_url, title, subtitle, button_text, button_url, button_target, text_align, sort_order, is_active, created_at, updated_at)
+            VALUES
+                (@heroSettingId, @imageUrl, @title, @subtitle, @buttonText, @buttonUrl, @buttonTarget, @textAlign, @sortOrder, @isActive, UTC_TIMESTAMP(), UTC_TIMESTAMP());
+            SELECT LAST_INSERT_ID();
             """,
             parameters,
             cancellationToken);
@@ -743,7 +871,7 @@ internal static class PublicRenderConfigQaRunner
         return doc.RootElement.Clone();
     }
 
-    private static async Task<PublicRenderAuthSession> MutateHeroThroughApiAsync(
+    private static async Task MutateHeroThroughApiAsync(
         MySqlConnection connection,
         PublicRenderSeedInfo seed,
         string apiBaseUrl,
@@ -764,20 +892,13 @@ internal static class PublicRenderConfigQaRunner
         };
 
         var otp = await SeedOtpAsync(connection, account.Email, otpHashKey, cancellationToken);
-        IReadOnlyList<PublicRenderBrowserCookie> cookies;
         using (var verifyResponse = await client.PostAsync(
                    "auth/verify-otp",
                    JsonBody(new { usernameOrEmail = account.Email, code = otp }),
                    cancellationToken))
         {
-            cookies = verifyResponse.Headers.TryGetValues("Set-Cookie", out var rawSetCookies)
-                ? rawSetCookies.Select(ParseSetCookie).Where(cookie => cookie.Name.Length > 0).ToArray()
-                : [];
             await EnsureSuccessAsync(verifyResponse, "auth/verify-otp");
         }
-
-        if (!cookies.Any(cookie => cookie.Name.EndsWith("skpd-access", StringComparison.Ordinal)))
-            throw new InvalidOperationException("Access cookie tidak ditemukan untuk public render-config smoke.");
 
         using (var csrfResponse = await client.GetAsync("auth/csrf", cancellationToken))
         {
@@ -794,7 +915,7 @@ internal static class PublicRenderConfigQaRunner
             "skpd-hero-settings",
             JsonBody(new
             {
-                heroType = "image",
+                heroType = "slider",
                 overlayOpacity = 0.2m,
                 height = "360px",
                 title,
@@ -804,8 +925,173 @@ internal static class PublicRenderConfigQaRunner
             }),
             cancellationToken);
         await EnsureSuccessAsync(updateResponse, "PUT /skpd-hero-settings");
+    }
 
-        return new PublicRenderAuthSession(cookies);
+    private static async Task<PublicRenderSlideMutationResult> MutateHeroSlideThroughApiAsync(
+        MySqlConnection connection,
+        PublicRenderSeedInfo seed,
+        string apiBaseUrl,
+        string otpHashKey,
+        string title,
+        CancellationToken cancellationToken)
+    {
+        var account = await SeedHeroQaAccountAsync(connection, seed.SkpdId, cancellationToken);
+        var handler = new HttpClientHandler
+        {
+            CookieContainer = new CookieContainer(),
+            UseCookies = true,
+        };
+        using var client = new HttpClient(handler)
+        {
+            BaseAddress = new Uri(EnsureTrailingSlash(apiBaseUrl)),
+        };
+
+        var otp = await SeedOtpAsync(connection, account.Email, otpHashKey, cancellationToken);
+        using (var verifyResponse = await client.PostAsync(
+                   "auth/verify-otp",
+                   JsonBody(new { usernameOrEmail = account.Email, code = otp }),
+                   cancellationToken))
+        {
+            await EnsureSuccessAsync(verifyResponse, "auth/verify-otp");
+        }
+
+        using (var csrfResponse = await client.GetAsync("auth/csrf", cancellationToken))
+        {
+            await EnsureSuccessAsync(csrfResponse, "auth/csrf");
+            await using var stream = await csrfResponse.Content.ReadAsStreamAsync(cancellationToken);
+            using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            var csrfToken = document.RootElement.GetProperty("token").GetString()
+                ?? throw new InvalidOperationException("Token CSRF public render-config QA tidak tersedia.");
+            client.DefaultRequestHeaders.Add("Origin", "http://localhost:3005");
+            client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrfToken);
+        }
+
+        using var response = await client.PutAsync(
+            $"skpd-hero-settings/slides/{seed.HeroSlideId}",
+            JsonBody(new
+            {
+                heroSettingId = seed.HeroSettingId,
+                imageUrl = HeroSlideImageUrl,
+                title,
+                subtitle = HeroSlideSubtitle,
+                buttonText = (string?)null,
+                buttonUrl = (string?)null,
+                buttonTarget = "_self",
+                textAlign = "middle-center",
+                sortOrder = 1,
+                isActive = true,
+            }),
+            cancellationToken);
+        var body = await response.Content.ReadAsStringAsync(cancellationToken);
+        return new PublicRenderSlideMutationResult((int)response.StatusCode, body);
+    }
+
+    private static async Task RestoreQaHeroFixtureAsync(
+        MySqlConnection connection,
+        PublicRenderConfigQaOptions options,
+        PublicRenderSeedInfo seed,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var slideRestore = await MutateHeroSlideThroughApiAsync(
+                connection,
+                seed,
+                options.ApiBaseUrl,
+                options.OtpHashKey,
+                HeroSlideMarker,
+                cancellationToken);
+            if (!slideRestore.IsSuccessStatusCode)
+                throw new InvalidOperationException($"Restore slide gagal: {slideRestore.StatusCode}. {slideRestore.Body}");
+
+            await MutateHeroThroughApiAsync(
+                connection,
+                seed,
+                options.ApiBaseUrl,
+                options.OtpHashKey,
+                HeroMarker,
+                "QA render-config public smoke",
+                cancellationToken);
+        }
+        catch
+        {
+            await RestoreQaHeroFixtureDirectAsync(connection, seed, CancellationToken.None);
+        }
+    }
+
+    private static async Task RestoreQaHeroFixtureDirectAsync(
+        MySqlConnection connection,
+        PublicRenderSeedInfo seed,
+        CancellationToken cancellationToken)
+    {
+        await ExecuteNonQueryAsync(
+            connection,
+            """
+            UPDATE skpd_hero_settings
+            SET hero_type = 'slider',
+                overlay_opacity = 0.2,
+                height = '360px',
+                title = @parentTitle,
+                subtitle = @parentSubtitle,
+                background_image = NULL,
+                video_url = NULL,
+                is_active = 1,
+                updated_at = UTC_TIMESTAMP()
+            WHERE id = @heroSettingId
+              AND skpd_id = @skpdId
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@heroSettingId"] = seed.HeroSettingId,
+                ["@skpdId"] = seed.SkpdId,
+                ["@parentTitle"] = HeroMarker,
+                ["@parentSubtitle"] = "QA render-config public smoke",
+            },
+            cancellationToken);
+
+        await ExecuteNonQueryAsync(
+            connection,
+            """
+            UPDATE skpd_hero_slides
+            SET is_active = 0,
+                sort_order = CASE WHEN sort_order = 1 THEN 2 ELSE sort_order END,
+                updated_at = UTC_TIMESTAMP()
+            WHERE hero_setting_id = @heroSettingId
+              AND id <> @slideId
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@heroSettingId"] = seed.HeroSettingId,
+                ["@slideId"] = seed.HeroSlideId,
+            },
+            cancellationToken);
+
+        await ExecuteNonQueryAsync(
+            connection,
+            """
+            UPDATE skpd_hero_slides
+            SET image_url = @imageUrl,
+                title = @title,
+                subtitle = @subtitle,
+                button_text = NULL,
+                button_url = NULL,
+                button_target = '_self',
+                text_align = 'middle-center',
+                sort_order = 1,
+                is_active = 1,
+                updated_at = UTC_TIMESTAMP()
+            WHERE id = @slideId
+              AND hero_setting_id = @heroSettingId
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@heroSettingId"] = seed.HeroSettingId,
+                ["@slideId"] = seed.HeroSlideId,
+                ["@imageUrl"] = HeroSlideImageUrl,
+                ["@title"] = HeroSlideMarker,
+                ["@subtitle"] = HeroSlideSubtitle,
+            },
+            cancellationToken);
     }
 
     private static IReadOnlyList<PublicRenderSectionSnapshot> ExtractSections(JsonElement response)
@@ -827,6 +1113,91 @@ internal static class PublicRenderConfigQaRunner
         }
 
         return sections;
+    }
+
+    private static JsonElement GetHeroSection(JsonElement response) =>
+        response
+            .GetProperty("data")
+            .GetProperty("sections")
+            .EnumerateArray()
+            .First(item => GetString(item, "sectionCode") == HeroSection);
+
+    private static string GetActiveSlideTitle(JsonElement heroSection)
+    {
+        var data = heroSection.GetProperty("data");
+        if (!data.TryGetProperty("slides", out var slides) || slides.ValueKind != JsonValueKind.Array)
+            return string.Empty;
+
+        var slide = slides
+            .EnumerateArray()
+            .FirstOrDefault(item =>
+                GetBool(item, "isActive")
+                && GetInt(item, "sortOrder") == 1);
+        return slide.ValueKind == JsonValueKind.Undefined
+            ? string.Empty
+            : GetString(slide, "title");
+    }
+
+    private static async Task<string> GetHeroSlideTitleAsync(
+        MySqlConnection connection,
+        int slideId,
+        CancellationToken cancellationToken)
+    {
+        return await ExecuteScalarAsync<string?>(
+                   connection,
+                   "SELECT title FROM skpd_hero_slides WHERE id = @slideId LIMIT 1",
+                   new Dictionary<string, object?> { ["@slideId"] = slideId },
+                   cancellationToken)
+               ?? string.Empty;
+    }
+
+    private static async Task<string> GetFixtureCleanupStatusAsync(
+        MySqlConnection connection,
+        PublicRenderSeedInfo seed,
+        CancellationToken cancellationToken)
+    {
+        var status = await ExecuteScalarAsync<string?>(
+            connection,
+            """
+            SELECT CASE
+                WHEN h.hero_type = 'slider'
+                 AND h.title = @parentTitle
+                 AND h.subtitle = @parentSubtitle
+                 AND h.is_active = 1
+                 AND s.title = @slideTitle
+                 AND s.subtitle = @slideSubtitle
+                 AND s.image_url = @imageUrl
+                 AND s.is_active = 1
+                 AND s.sort_order = 1
+                 AND (
+                    SELECT COUNT(*)
+                    FROM skpd_hero_slides active_slide
+                    WHERE active_slide.hero_setting_id = h.id
+                      AND active_slide.is_active = 1
+                 ) = 1
+                THEN 'restored'
+                ELSE 'dirty'
+            END AS status
+            FROM skpd_hero_settings h
+            INNER JOIN skpd_hero_slides s ON s.id = @slideId AND s.hero_setting_id = h.id
+            WHERE h.id = @heroSettingId
+              AND h.skpd_id = @skpdId
+            LIMIT 1
+            """,
+            new Dictionary<string, object?>
+            {
+                ["@heroSettingId"] = seed.HeroSettingId,
+                ["@skpdId"] = seed.SkpdId,
+                ["@slideId"] = seed.HeroSlideId,
+                ["@parentTitle"] = HeroMarker,
+                ["@parentSubtitle"] = "QA render-config public smoke",
+                ["@slideTitle"] = HeroSlideMarker,
+                ["@slideSubtitle"] = HeroSlideSubtitle,
+                ["@imageUrl"] = HeroSlideImageUrl,
+            },
+            cancellationToken);
+
+        return status ?? "missing";
     }
 
     private static void ValidateRenderConfig(
@@ -886,7 +1257,7 @@ internal static class PublicRenderConfigQaRunner
         var about = data.GetProperty("sections").EnumerateArray().First(item => GetString(item, "sectionCode") == AboutSection);
         var news = data.GetProperty("sections").EnumerateArray().First(item => GetString(item, "sectionCode") == NewsSection);
 
-        AddCheck(checks, "Hero data title after cache invalidation", expectedHeroTitle, GetString(hero.GetProperty("data"), "title"));
+        AddCheck(checks, "Hero parent title after backend cache invalidation", expectedHeroTitle, GetString(hero.GetProperty("data"), "title"));
         AddCheck(checks, "About config marker", AboutMarker, GetString(about.GetProperty("config"), "qaMarker"));
         AddCheck(
             checks,
@@ -900,8 +1271,10 @@ internal static class PublicRenderConfigQaRunner
     }
 
     private static async Task<PublicRenderBrowserResult> RunBrowserSmokeAsync(
+        MySqlConnection connection,
         PublicRenderConfigQaOptions options,
-        PublicRenderAuthSession authSession,
+        PublicRenderSeedInfo seed,
+        List<PublicRenderCheck> checks,
         CancellationToken cancellationToken)
     {
         var port = options.ChromeDebugPort > 0 ? options.ChromeDebugPort : GetFreeTcpPort();
@@ -921,6 +1294,7 @@ internal static class PublicRenderConfigQaRunner
             await cdp.SendAsync("Page.enable", cancellationToken: cancellationToken);
             await cdp.SendAsync("Runtime.enable", cancellationToken: cancellationToken);
             await cdp.SendAsync("Network.enable", cancellationToken: cancellationToken);
+            await cdp.SendAsync("Network.clearBrowserCookies", cancellationToken: cancellationToken);
             await cdp.SendAsync(
                 "Emulation.setDeviceMetricsOverride",
                 new Dictionary<string, object?>
@@ -932,28 +1306,82 @@ internal static class PublicRenderConfigQaRunner
                 },
                 cancellationToken);
 
-            await SetAuthCookiesAsync(cdp, authSession.Cookies, options, cancellationToken);
-            await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, "/admin/hero", 6000, cancellationToken);
-            var saveResult = await EvaluateStringAsync(
-                cdp,
-                """
-                (() => {
-                  const buttons = Array.from(document.querySelectorAll('button'));
-                  const save = buttons.find((button) => (button.textContent || '').includes('Simpan'));
-                  if (!save) return 'missing-save-button';
-                  save.click();
-                  return 'clicked';
-                })()
-                """,
-                cancellationToken);
-            if (saveResult != "clicked")
-                throw new InvalidOperationException($"Gagal memicu revalidate dashboard hero: {saveResult}.");
-            await Task.Delay(5000, cancellationToken);
+            await LoginBrowserSameOriginAsync(cdp, connection, options, seed, cancellationToken);
+            var initialRevalidationTrigger = await TriggerNextRevalidationFromAdminHeroAsync(cdp, options, cancellationToken);
+            AddCheck(
+                checks,
+                "Next.js initial browser cache revalidation trigger",
+                "saved",
+                initialRevalidationTrigger.Status);
 
             var url = BuildHostBasedUrl(options.FrontendBaseUrl, options.PublicHost, "/");
-            await cdp.SendAsync("Page.navigate", new Dictionary<string, object?> { ["url"] = url }, cancellationToken);
-            await Task.Delay(5000, cancellationToken);
+            await cdp.SendAsync("Network.setCacheDisabled", new Dictionary<string, object?> { ["cacheDisabled"] = true }, cancellationToken);
+            var initialSlideHeading = await WaitForVisibleHeadingAfterFreshNavigationsAsync(
+                cdp,
+                url,
+                HeroSlideMarker,
+                TimeSpan.FromSeconds(30),
+                cancellationToken);
+            AddCheck(
+                checks,
+                "Initial active slide browser heading",
+                "visible",
+                initialSlideHeading.Visible ? "visible" : initialSlideHeading.Status);
 
+            var slideMutation = await MutateHeroSlideThroughApiAsync(
+                connection,
+                seed,
+                options.ApiBaseUrl,
+                options.OtpHashKey,
+                CacheInvalidatedHeroSlideMarker,
+                cancellationToken);
+            AddCheck(
+                checks,
+                "Hero slide mutation response",
+                "2xx",
+                slideMutation.IsSuccessStatusCode ? "2xx" : $"{slideMutation.StatusCode}");
+
+            AddCheck(
+                checks,
+                "Active slide row after mutation",
+                CacheInvalidatedHeroSlideMarker,
+                await GetHeroSlideTitleAsync(connection, seed.HeroSlideId, cancellationToken));
+
+            var postMutationRenderConfig = await FetchRenderConfigAsync(options.ApiBaseUrl, options.PublicHost, cancellationToken);
+            AddCheck(
+                checks,
+                "Active slide title after backend render-config invalidation",
+                CacheInvalidatedHeroSlideMarker,
+                GetActiveSlideTitle(GetHeroSection(postMutationRenderConfig)));
+
+            var revalidationTrigger = await TriggerNextRevalidationFromAdminHeroAsync(cdp, options, cancellationToken);
+            AddCheck(
+                checks,
+                "Next.js browser cache revalidation trigger",
+                "saved",
+                revalidationTrigger.Status);
+
+            var expectedTexts = new[]
+            {
+                TenantName,
+                "QA Render Contract Section",
+                AboutMarker,
+                "QA Render News",
+            };
+            await cdp.SendAsync("Network.setCacheDisabled", new Dictionary<string, object?> { ["cacheDisabled"] = true }, cancellationToken);
+            var finalSlideHeading = await WaitForVisibleHeadingAfterFreshNavigationsAsync(
+                cdp,
+                url,
+                CacheInvalidatedHeroSlideMarker,
+                TimeSpan.FromSeconds(30),
+                cancellationToken);
+            AddCheck(
+                checks,
+                "Active slide browser heading after revalidation",
+                "visible",
+                finalSlideHeading.Visible ? "visible" : finalSlideHeading.Status);
+
+            var bodyText = await WaitForBodyTextAsync(cdp, expectedTexts, TimeSpan.FromSeconds(15), cancellationToken);
             var finalUrl = await EvaluateStringAsync(cdp, "location.href", cancellationToken);
             var finalHostname = await EvaluateStringAsync(cdp, "location.hostname", cancellationToken);
             var canonicalUrl = await EvaluateStringAsync(
@@ -963,10 +1391,6 @@ internal static class PublicRenderConfigQaRunner
             var openGraphUrl = await EvaluateStringAsync(
                 cdp,
                 "document.querySelector('meta[property=\"og:url\"]')?.content || ''",
-                cancellationToken);
-            var bodyText = await EvaluateStringAsync(
-                cdp,
-                "(document.body.textContent || '').replace(/\\s+/g, ' ').trim()",
                 cancellationToken);
             var publicLinks = await EvaluateStringAsync(
                 cdp,
@@ -993,14 +1417,6 @@ internal static class PublicRenderConfigQaRunner
             await Task.Delay(4000, cancellationToken);
             var newsNavigationPath = NormalizePath(await EvaluateStringAsync(cdp, "location.href", cancellationToken));
 
-            var expectedTexts = new[]
-            {
-                TenantName,
-                CacheInvalidatedHeroMarker,
-                "QA Render Contract Section",
-                AboutMarker,
-                "QA Render News",
-            };
             var missing = expectedTexts
                 .Where(text => !bodyText.Contains(text, StringComparison.Ordinal))
                 .ToArray();
@@ -1016,6 +1432,8 @@ internal static class PublicRenderConfigQaRunner
                     || canonicalUrl.Contains("/tenant-site", StringComparison.OrdinalIgnoreCase)
                     || openGraphUrl.Contains("/tenant-site", StringComparison.OrdinalIgnoreCase),
                 screenshotPath,
+                initialSlideHeading.Visible,
+                finalSlideHeading.Visible,
                 expectedTexts,
                 missing);
         }
@@ -1029,32 +1447,165 @@ internal static class PublicRenderConfigQaRunner
         }
     }
 
-    private static async Task SetAuthCookiesAsync(
+    private static async Task LoginBrowserSameOriginAsync(
         CdpClient cdp,
-        IReadOnlyList<PublicRenderBrowserCookie> cookies,
+        MySqlConnection connection,
+        PublicRenderConfigQaOptions options,
+        PublicRenderSeedInfo seed,
+        CancellationToken cancellationToken)
+    {
+        var account = await SeedHeroQaAccountAsync(connection, seed.SkpdId, cancellationToken);
+        await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, "/", 1000, cancellationToken);
+
+        var loginExpression = $$"""
+        (async () => {
+          const result = { csrfStatus: 0, loginStatus: 0, csrfToken: '', failureReason: '' };
+          try {
+            const csrf = await fetch('/api/v1/auth/csrf', { credentials: 'same-origin', cache: 'no-store' });
+            result.csrfStatus = csrf.status;
+            if (!csrf.ok) {
+              result.failureReason = `csrf-${csrf.status}`;
+              return result;
+            }
+            const csrfJson = await csrf.json();
+            result.csrfToken = csrfJson.token || '';
+
+            const login = await fetch('/api/v1/auth/login', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': result.csrfToken },
+              body: JSON.stringify({
+                usernameOrEmail: {{JsonSerializer.Serialize(account.Email)}},
+                password: {{JsonSerializer.Serialize(account.Password)}}
+              })
+            });
+            result.loginStatus = login.status;
+            if (!login.ok) result.failureReason = `login-${login.status}`;
+            return result;
+          } catch (error) {
+            result.failureReason = `exception:${error && error.name ? error.name : 'Error'}`;
+            return result;
+          }
+        })()
+        """;
+
+        var login = await EvaluateJsonAsync<PublicRenderLoginResult>(cdp, loginExpression, cancellationToken)
+            ?? new PublicRenderLoginResult(FailureReason: "login-result-empty");
+        if (!string.IsNullOrWhiteSpace(login.FailureReason))
+        {
+            throw new InvalidOperationException(
+                $"Browser same-origin login gagal: {login.FailureReason}; csrf={login.CsrfStatus}; login={login.LoginStatus}.");
+        }
+
+        var otp = await SeedOtpAsync(connection, account.Email, options.OtpHashKey, cancellationToken);
+        var verifyExpression = $$"""
+        (async () => {
+          const result = { verifyOtpStatus: 0, authMeStatus: 0, finalPath: location.pathname + location.search, failureReason: '' };
+          try {
+            const verify = await fetch('/api/v1/auth/verify-otp', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': {{JsonSerializer.Serialize(login.CsrfToken ?? string.Empty)}} },
+              body: JSON.stringify({
+                usernameOrEmail: {{JsonSerializer.Serialize(account.Email)}},
+                code: {{JsonSerializer.Serialize(otp)}}
+              })
+            });
+            result.verifyOtpStatus = verify.status;
+            if (!verify.ok) {
+              result.failureReason = `verify-otp-${verify.status}`;
+              return result;
+            }
+
+            const me = await fetch('/api/v1/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+            result.authMeStatus = me.status;
+            if (!me.ok) result.failureReason = `auth-me-${me.status}`;
+            result.finalPath = location.pathname + location.search;
+            return result;
+          } catch (error) {
+            result.failureReason = `exception:${error && error.name ? error.name : 'Error'}`;
+            return result;
+          }
+        })()
+        """;
+
+        var verify = await EvaluateJsonAsync<PublicRenderVerifyResult>(cdp, verifyExpression, cancellationToken)
+            ?? new PublicRenderVerifyResult(FailureReason: "verify-result-empty");
+        if (!string.IsNullOrWhiteSpace(verify.FailureReason))
+        {
+            throw new InvalidOperationException(
+                $"Browser same-origin OTP/auth check gagal: {verify.FailureReason}; verify={verify.VerifyOtpStatus}; authMe={verify.AuthMeStatus}; path={verify.FinalPath}.");
+        }
+    }
+
+    private static async Task<PublicRenderSaveButtonResult> TriggerNextRevalidationFromAdminHeroAsync(
+        CdpClient cdp,
         PublicRenderConfigQaOptions options,
         CancellationToken cancellationToken)
     {
-        await cdp.SendAsync("Network.clearBrowserCookies", cancellationToken: cancellationToken);
-
-        var apiOrigin = GetOrigin(options.ApiBaseUrl);
-        foreach (var cookie in cookies)
+        await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, "/admin/hero", 6000, cancellationToken);
+        var sliderFormLoaded = await WaitForBodyTextContainsAsync(
+            cdp,
+            "Konten Slider",
+            TimeSpan.FromSeconds(15),
+            cancellationToken);
+        if (!sliderFormLoaded)
         {
-            var payload = new Dictionary<string, object?>
-            {
-                ["url"] = apiOrigin,
-                ["name"] = cookie.Name,
-                ["value"] = cookie.Value,
-                ["path"] = string.IsNullOrWhiteSpace(cookie.Path) ? "/" : cookie.Path,
-                ["httpOnly"] = cookie.HttpOnly,
-                ["secure"] = false,
-                ["sameSite"] = cookie.SameSite ?? "Lax",
-            };
-            if (cookie.ExpiresAtUnixSeconds.HasValue)
-                payload["expires"] = cookie.ExpiresAtUnixSeconds.Value;
-
-            await cdp.SendAsync("Network.setCookie", payload, cancellationToken);
+            return new PublicRenderSaveButtonResult(
+                "slider-form-not-loaded",
+                await EvaluateStringAsync(cdp, "location.pathname + location.search", cancellationToken),
+                string.Empty,
+                []);
         }
+
+        var saveResult = await EvaluateJsonAsync<PublicRenderSaveButtonResult>(
+            cdp,
+            """
+            (() => {
+              const heading = Array.from(document.querySelectorAll('h1,h2,[role="heading"]'))
+                .map((item) => (item.textContent || '').replace(/\s+/g, ' ').trim())
+                .find(Boolean) || '';
+              const buttons = Array.from(document.querySelectorAll('button'))
+                .filter((button) => {
+                  const rect = button.getBoundingClientRect();
+                  const style = getComputedStyle(button);
+                  return rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none';
+                })
+                .map((button) => ({ element: button, text: (button.textContent || '').replace(/\s+/g, ' ').trim() }));
+              const save = buttons.find((button) => /^(Simpan|Save)$/i.test(button.text))
+                || buttons.find((button) => /(Simpan|Save)/i.test(button.text));
+              if (!save) {
+                return {
+                  status: 'missing-save-button',
+                  path: location.pathname + location.search,
+                  heading,
+                  buttons: buttons.map((button) => button.text).filter(Boolean).slice(0, 12)
+                };
+              }
+              save.element.click();
+              return {
+                status: 'clicked',
+                path: location.pathname + location.search,
+                heading,
+                buttons: buttons.map((button) => button.text).filter(Boolean).slice(0, 12)
+              };
+            })()
+            """,
+            cancellationToken)
+            ?? new PublicRenderSaveButtonResult("empty", string.Empty, string.Empty, []);
+
+        if (saveResult.Status == "clicked")
+        {
+            var saved = await WaitForBodyTextContainsAsync(
+                cdp,
+                "Hero settings berhasil disimpan.",
+                TimeSpan.FromSeconds(15),
+                cancellationToken);
+            saveResult = saveResult with { Status = saved ? "saved" : "clicked-no-success-message" };
+            await Task.Delay(5000, cancellationToken);
+        }
+
+        return saveResult;
     }
 
     private static async Task ValidateFrontendTenantRoutingAsync(
@@ -1120,6 +1671,156 @@ internal static class PublicRenderConfigQaRunner
         return result.GetProperty("result").GetProperty("value").GetString() ?? string.Empty;
     }
 
+    private static async Task<string> WaitForBodyTextAsync(
+        CdpClient cdp,
+        IReadOnlyList<string> expectedTexts,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(timeout);
+        var bodyText = string.Empty;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            bodyText = await EvaluateStringAsync(
+                cdp,
+                "(document.body.textContent || '').replace(/\\s+/g, ' ').trim()",
+                cancellationToken);
+            if (expectedTexts.All(text => bodyText.Contains(text, StringComparison.Ordinal)))
+                return bodyText;
+
+            await Task.Delay(500, cancellationToken);
+        }
+
+        return bodyText;
+    }
+
+    private static async Task<bool> WaitForBodyTextContainsAsync(
+        CdpClient cdp,
+        string expectedText,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(timeout);
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var bodyText = await EvaluateStringAsync(
+                cdp,
+                "(document.body.textContent || '').replace(/\\s+/g, ' ').trim()",
+                cancellationToken);
+            if (bodyText.Contains(expectedText, StringComparison.Ordinal))
+                return true;
+
+            await Task.Delay(500, cancellationToken);
+        }
+
+        return false;
+    }
+
+    private static async Task<PublicRenderHeadingResult> WaitForVisibleHeadingAsync(
+        CdpClient cdp,
+        string expectedText,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(timeout);
+        PublicRenderHeadingResult? lastResult = null;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            lastResult = await EvaluateJsonAsync<PublicRenderHeadingResult>(
+                cdp,
+                $$"""
+                (() => {
+                  const expected = {{JsonSerializer.Serialize(expectedText)}};
+                  const headings = Array.from(document.querySelectorAll('h2'));
+                  const exact = headings.filter((heading) => (heading.textContent || '').replace(/\s+/g, ' ').trim().includes(expected));
+                  for (const heading of exact) {
+                    const rect = heading.getBoundingClientRect();
+                    const style = getComputedStyle(heading);
+                    const ariaHiddenParent = heading.closest('[aria-hidden="true"]');
+                    if (!ariaHiddenParent && rect.width > 0 && rect.height > 0 && style.visibility !== 'hidden' && style.display !== 'none') {
+                      return { visible: true, status: 'visible', text: expected };
+                    }
+                  }
+                  return {
+                    visible: false,
+                    status: exact.length > 0 ? 'matched-hidden-heading' : 'missing-heading',
+                    text: exact[0] ? (exact[0].textContent || '').replace(/\s+/g, ' ').trim() : ''
+                  };
+                })()
+                """,
+                cancellationToken);
+
+            if (lastResult?.Visible == true)
+                return lastResult;
+
+            await Task.Delay(500, cancellationToken);
+        }
+
+        return lastResult ?? new PublicRenderHeadingResult(false, "heading-check-empty", string.Empty);
+    }
+
+    private static async Task<PublicRenderHeadingResult> WaitForVisibleHeadingAfterFreshNavigationsAsync(
+        CdpClient cdp,
+        string url,
+        string expectedText,
+        TimeSpan timeout,
+        CancellationToken cancellationToken)
+    {
+        var deadline = DateTimeOffset.UtcNow.Add(timeout);
+        PublicRenderHeadingResult? lastResult = null;
+
+        while (DateTimeOffset.UtcNow < deadline)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            await cdp.SendAsync("Page.navigate", new Dictionary<string, object?> { ["url"] = url }, cancellationToken);
+            await Task.Delay(1500, cancellationToken);
+
+            var remaining = deadline - DateTimeOffset.UtcNow;
+            if (remaining <= TimeSpan.Zero) break;
+
+            lastResult = await WaitForVisibleHeadingAsync(
+                cdp,
+                expectedText,
+                remaining < TimeSpan.FromSeconds(5) ? remaining : TimeSpan.FromSeconds(5),
+                cancellationToken);
+            if (lastResult.Visible)
+                return lastResult;
+
+            await Task.Delay(1000, cancellationToken);
+        }
+
+        return lastResult ?? new PublicRenderHeadingResult(false, "heading-check-empty", string.Empty);
+    }
+
+    private static async Task<T?> EvaluateJsonAsync<T>(
+        CdpClient cdp,
+        string expression,
+        CancellationToken cancellationToken)
+    {
+        var result = await cdp.SendAsync(
+            "Runtime.evaluate",
+            new Dictionary<string, object?>
+            {
+                ["expression"] = expression,
+                ["returnByValue"] = true,
+                ["awaitPromise"] = true,
+            },
+            cancellationToken);
+
+        if (result.TryGetProperty("exceptionDetails", out var exceptionDetails))
+            throw new InvalidOperationException($"Runtime.evaluate gagal: {exceptionDetails}");
+        if (!result.TryGetProperty("result", out var runtimeResult)
+            || !runtimeResult.TryGetProperty("value", out var value))
+            throw new InvalidOperationException($"Runtime.evaluate tidak mengembalikan JSON value: {result}");
+        return JsonSerializer.Deserialize<T>(value.GetRawText(), JsonOptions);
+    }
+
     private static async Task<string> SaveScreenshotAsync(
         CdpClient cdp,
         string screenshotDir,
@@ -1155,6 +1856,8 @@ internal static class PublicRenderConfigQaRunner
         sb.AppendLine();
         sb.AppendLine($"SKPD: `{report.Seed.SkpdId}` / `{report.Seed.Slug}` / `{report.Seed.TenantName}`");
         sb.AppendLine($"Template: `{report.Seed.TemplateId}` / `{TemplateCode}`");
+        sb.AppendLine($"Hero setting: `{report.Seed.HeroSettingId}`");
+        sb.AppendLine($"Active hero slide: `{report.Seed.HeroSlideId}`");
         sb.AppendLine();
         sb.AppendLine("## Checks");
         sb.AppendLine();
@@ -1186,6 +1889,8 @@ internal static class PublicRenderConfigQaRunner
         sb.AppendLine($"Canonical: `{report.Browser.CanonicalUrl}`");
         sb.AppendLine($"Open Graph URL: `{report.Browser.OpenGraphUrl}`");
         sb.AppendLine($"Internal prefix leaked: `{report.Browser.InternalPrefixLeaked}`");
+        sb.AppendLine($"Initial slide heading visible: `{report.Browser.InitialSlideHeadingVisible}`");
+        sb.AppendLine($"Final slide heading visible: `{report.Browser.FinalSlideHeadingVisible}`");
         sb.AppendLine($"Screenshot: `{report.Browser.ScreenshotPath}`");
         sb.AppendLine($"Missing text: {(report.Browser.MissingTexts.Count == 0 ? "-" : string.Join(", ", report.Browser.MissingTexts))}");
         sb.AppendLine($"Result: {PassFail(report.Browser.Pass)}");
@@ -1322,12 +2027,13 @@ internal static class PublicRenderConfigQaRunner
         var roleId = await EnsureRoleAsync(connection, skpdId, roleName, "QA role for public render-config cache invalidation", cancellationToken);
         await SetRolePermissionAsync(connection, roleId, permissionName, cancellationToken);
 
-        var passwordHash = BCrypt.Net.BCrypt.HashPassword($"Qa!{Guid.NewGuid():N}a1", 12);
+        var password = $"Qa!{Guid.NewGuid():N}a1";
+        var passwordHash = BCrypt.Net.BCrypt.HashPassword(password, 12);
         var userId = await EnsureUserAsync(connection, skpdId, username, email, passwordHash, cancellationToken);
         await SetUserRoleAsync(connection, userId, roleId, cancellationToken);
         await RevokeRefreshTokensAsync(connection, userId, cancellationToken);
 
-        return new PublicRenderQaAccount(username, email);
+        return new PublicRenderQaAccount(username, email, password);
     }
 
     private static async Task EnsurePermissionAsync(
@@ -1557,64 +2263,6 @@ internal static class PublicRenderConfigQaRunner
     private static string EnsureTrailingSlash(string value)
     {
         return value.EndsWith("/", StringComparison.Ordinal) ? value : $"{value}/";
-    }
-
-    private static PublicRenderBrowserCookie ParseSetCookie(string raw)
-    {
-        var segments = raw.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0) return new PublicRenderBrowserCookie(string.Empty, string.Empty, "/", false, false, null, null);
-
-        var nameValueIndex = segments[0].IndexOf('=');
-        if (nameValueIndex <= 0) return new PublicRenderBrowserCookie(string.Empty, string.Empty, "/", false, false, null, null);
-
-        var name = segments[0][..nameValueIndex];
-        var value = segments[0][(nameValueIndex + 1)..];
-        var path = "/";
-        var httpOnly = false;
-        var secure = false;
-        string? sameSite = null;
-        long? expiresAtUnixSeconds = null;
-
-        foreach (var segment in segments.Skip(1))
-        {
-            if (segment.Equals("HttpOnly", StringComparison.OrdinalIgnoreCase))
-            {
-                httpOnly = true;
-                continue;
-            }
-
-            if (segment.Equals("Secure", StringComparison.OrdinalIgnoreCase))
-            {
-                secure = true;
-                continue;
-            }
-
-            var separator = segment.IndexOf('=');
-            if (separator <= 0) continue;
-
-            var key = segment[..separator].Trim();
-            var segmentValue = segment[(separator + 1)..].Trim();
-            if (key.Equals("Path", StringComparison.OrdinalIgnoreCase))
-                path = segmentValue;
-            else if (key.Equals("SameSite", StringComparison.OrdinalIgnoreCase))
-                sameSite = segmentValue switch
-                {
-                    "Strict" => "Strict",
-                    "None" => "None",
-                    _ => "Lax",
-                };
-            else if (key.Equals("Expires", StringComparison.OrdinalIgnoreCase)
-                     && DateTimeOffset.TryParse(segmentValue, out var expiresAt))
-                expiresAtUnixSeconds = expiresAt.ToUnixTimeSeconds();
-        }
-
-        return new PublicRenderBrowserCookie(name, value, path, httpOnly, secure, sameSite, expiresAtUnixSeconds);
-    }
-
-    private static string GetOrigin(string url)
-    {
-        var uri = new Uri(url);
-        return $"{uri.Scheme}://{uri.Authority}";
     }
 
     private static async Task<int> ExecuteNonQueryAsync(

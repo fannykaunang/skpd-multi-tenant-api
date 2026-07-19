@@ -135,7 +135,8 @@ if (options.BrowserSmoke)
             ScreenshotDir: options.BrowserScreenshotDir,
             ChromePath: options.ChromePath,
             ChromeDebugPort: options.ChromeDebugPort,
-            KeepBrowser: options.KeepBrowser));
+            KeepBrowser: options.KeepBrowser),
+        (email, ct) => SeedOtpAsync(connection, email, otpHashKey));
 
     Console.WriteLine();
     Console.WriteLine($"Browser smoke report: {options.BrowserReportPath}");
@@ -188,7 +189,7 @@ static async Task<List<BrowserSeed>> CreateBrowserSeedsAsync(
             account.Username,
             account.Email,
             account.Password,
-            await SeedOtpAsync(connection, account.Email, otpHashKey),
+            string.Empty,
             account.RoleCase.ExpectedMenu,
             account.RoleCase.ExpectedApi));
     }

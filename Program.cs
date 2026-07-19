@@ -50,6 +50,10 @@ if (configuredOtp.HashKey.Length < 32)
 if (configuredOtp.ExpiryMinutes is < 1 or > 15 || configuredOtp.MaxAttempts is < 1 or > 10)
     throw new InvalidOperationException("Otp:ExpiryMinutes atau Otp:MaxAttempts berada di luar batas aman.");
 
+var configuredSmtp = builder.Configuration.GetSection(SmtpOptions.SectionName).Get<SmtpOptions>() ?? new SmtpOptions();
+if (isProduction && configuredSmtp.DisableSend)
+    throw new InvalidOperationException("Smtp:DisableSend hanya boleh dipakai pada environment non-production.");
+
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor

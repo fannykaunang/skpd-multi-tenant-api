@@ -7,6 +7,10 @@ namespace skpd_multi_tenant_api.Services;
 public interface ITemplateSectionService
 {
     Task<IReadOnlyList<TemplateSection>> GetAllByTemplateIdAsync(int templateId, CancellationToken ct = default);
+    Task<IReadOnlyList<TemplateSection>?> GetPublicByTenantTemplateAsync(
+        int skpdId,
+        int? requestedTemplateId,
+        CancellationToken ct = default);
     Task<TemplateSection?> GetByIdAsync(int id, CancellationToken ct = default);
     Task<TemplateSection> CreateAsync(CreateTemplateSectionRequest request, CancellationToken ct = default);
     Task<bool> UpdateAsync(int id, UpdateTemplateSectionRequest request, CancellationToken ct = default);
@@ -35,6 +39,67 @@ public sealed class TemplateSectionService(IMySqlConnectionFactory connectionFac
         await using var reader = await cmd.ExecuteReaderAsync(ct);
         while (await reader.ReadAsync(ct))
             items.Add(MapSection(reader));
+
+        return items;
+    }
+
+    public async Task<IReadOnlyList<TemplateSection>?> GetPublicByTenantTemplateAsync(
+        int skpdId,
+        int? requestedTemplateId,
+        CancellationToken ct = default)
+    {
+        await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+        int activeTemplateId;
+        await using (var templateCmd = conn.CreateCommand())
+        {
+            templateCmd.CommandText = @"
+                SELECT st.template_id
+                FROM skpd_templates st
+                INNER JOIN templates t
+                    ON t.id = st.template_id
+                   AND t.is_active = 1
+                WHERE st.skpd_id = @skpdId
+                LIMIT 1";
+            templateCmd.Parameters.AddWithValue("@skpdId", skpdId);
+
+            var rawTemplateId = await templateCmd.ExecuteScalarAsync(ct);
+            if (rawTemplateId is null or DBNull)
+                return null;
+
+            activeTemplateId = Convert.ToInt32(rawTemplateId);
+        }
+
+        if (requestedTemplateId.HasValue && requestedTemplateId.Value != activeTemplateId)
+            return null;
+
+        var items = new List<TemplateSection>();
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT ts.id, ts.template_id, ts.section_code, ts.default_order,
+                   sd.id AS section_definition_id,
+                   sd.display_name, sd.renderer_key, sd.data_source_key,
+                   sd.is_active AS is_definition_active
+            FROM template_sections ts
+            INNER JOIN section_definitions sd
+                ON sd.section_code = ts.section_code
+               AND sd.is_active = 1
+            WHERE ts.template_id = @templateId
+            ORDER BY ts.default_order ASC, ts.id ASC";
+        cmd.Parameters.AddWithValue("@templateId", activeTemplateId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var rendererKey = reader.IsDBNull(reader.GetOrdinal("renderer_key"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("renderer_key"));
+            var dataSourceKey = reader.IsDBNull(reader.GetOrdinal("data_source_key"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("data_source_key"));
+
+            if (PublicSectionContract.IsValidDefinition(rendererKey, dataSourceKey))
+                items.Add(MapSection(reader));
+        }
 
         return items;
     }

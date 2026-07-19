@@ -9,6 +9,7 @@ namespace skpd_multi_tenant_api.Services;
 public interface ISkpdSectionsService
 {
     Task<IReadOnlyList<SkpdSection>> GetAllAsync(int skpdId, CancellationToken ct = default);
+    Task<IReadOnlyList<SkpdSection>> GetPublicEnabledAsync(int skpdId, CancellationToken ct = default);
     Task<SkpdSection?> GetByIdAsync(int id, CancellationToken ct = default);
     Task<SkpdSection> CreateAsync(int skpdId, CreateSkpdSectionRequest request, CancellationToken ct = default);
     Task<bool> UpdateAsync(int id, UpdateSkpdSectionRequest request, CancellationToken ct = default);
@@ -44,6 +45,41 @@ public sealed class SkpdSectionsService(IMySqlConnectionFactory connectionFactor
         while (await reader.ReadAsync(ct))
         {
             items.Add(MapSection(reader));
+        }
+
+        return items;
+    }
+
+    public async Task<IReadOnlyList<SkpdSection>> GetPublicEnabledAsync(int skpdId, CancellationToken ct = default)
+    {
+        var items = new List<SkpdSection>();
+        await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+        await using var cmd = conn.CreateCommand();
+        cmd.CommandText = @"
+            SELECT ss.id, ss.skpd_id, ss.section_code, ss.section_type,
+                   ss.is_enabled, ss.sort_order, ss.custom_title, ss.content_data,
+                   sd.renderer_key, sd.data_source_key
+            FROM skpd_sections ss
+            INNER JOIN section_definitions sd
+                ON sd.section_code = ss.section_code
+               AND sd.is_active = 1
+            WHERE ss.skpd_id = @skpdId
+              AND ss.is_enabled = 1
+            ORDER BY ss.sort_order ASC, ss.id ASC";
+        cmd.Parameters.AddWithValue("@skpdId", skpdId);
+
+        await using var reader = await cmd.ExecuteReaderAsync(ct);
+        while (await reader.ReadAsync(ct))
+        {
+            var rendererKey = reader.IsDBNull(reader.GetOrdinal("renderer_key"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("renderer_key"));
+            var dataSourceKey = reader.IsDBNull(reader.GetOrdinal("data_source_key"))
+                ? null
+                : reader.GetString(reader.GetOrdinal("data_source_key"));
+
+            if (PublicSectionContract.IsValidDefinition(rendererKey, dataSourceKey))
+                items.Add(MapSection(reader));
         }
 
         return items;

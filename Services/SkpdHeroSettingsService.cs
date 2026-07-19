@@ -5,6 +5,7 @@ namespace skpd_multi_tenant_api.Services;
 public interface ISkpdHeroSettingsService
 {
     Task<SkpdHeroSettings?> GetBySkpdIdAsync(int skpdId, CancellationToken ct = default);
+    Task<PublicHeroSettingsDto?> GetPublicBySkpdIdAsync(int skpdId, CancellationToken ct = default);
     Task<SkpdHeroSettings> UpsertAsync(int skpdId, UpsertSkpdHeroSettingsRequest request, CancellationToken ct = default);
 
     // Slides
@@ -45,6 +46,83 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
         // Load slides if slider type
         if (hero.HeroType == "slider")
             hero.Slides = await GetSlidesByHeroIdAsync(hero.Id, ct);
+
+        return hero;
+    }
+
+    public async Task<PublicHeroSettingsDto?> GetPublicBySkpdIdAsync(int skpdId, CancellationToken ct = default)
+    {
+        await using var conn = await connectionFactory.CreateOpenConnectionAsync(ct);
+
+        PublicHeroSettingsDto? hero;
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT id, skpd_id, hero_type, title, subtitle, background_image,
+                       overlay_opacity, height, video_url, is_active
+                FROM skpd_hero_settings
+                WHERE skpd_id = @skpdId
+                  AND is_active = 1
+                LIMIT 1";
+            cmd.Parameters.AddWithValue("@skpdId", skpdId);
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
+                return null;
+
+            hero = new PublicHeroSettingsDto
+            {
+                Id = reader.GetInt32(reader.GetOrdinal("id")),
+                SkpdId = reader.GetInt32(reader.GetOrdinal("skpd_id")),
+                HeroType = reader.GetString(reader.GetOrdinal("hero_type")),
+                Title = reader.IsDBNull(reader.GetOrdinal("title")) ? null : reader.GetString(reader.GetOrdinal("title")),
+                Subtitle = reader.IsDBNull(reader.GetOrdinal("subtitle")) ? null : reader.GetString(reader.GetOrdinal("subtitle")),
+                BackgroundImage = PublicLinkSafety.NormalizeMediaUrl(
+                    reader.IsDBNull(reader.GetOrdinal("background_image")) ? null : reader.GetString(reader.GetOrdinal("background_image"))),
+                OverlayOpacity = reader.GetDecimal(reader.GetOrdinal("overlay_opacity")),
+                Height = reader.IsDBNull(reader.GetOrdinal("height")) ? "500px" : reader.GetString(reader.GetOrdinal("height")),
+                VideoUrl = PublicLinkSafety.NormalizeMediaUrl(
+                    reader.IsDBNull(reader.GetOrdinal("video_url")) ? null : reader.GetString(reader.GetOrdinal("video_url"))),
+                IsActive = true
+            };
+        }
+
+        await using (var cmd = conn.CreateCommand())
+        {
+            cmd.CommandText = @"
+                SELECT id, hero_setting_id, image_url, title, subtitle,
+                       button_text, button_url, button_target, text_align,
+                       sort_order, is_active
+                FROM skpd_hero_slides
+                WHERE hero_setting_id = @heroSettingId
+                  AND is_active = 1
+                ORDER BY sort_order ASC, id ASC";
+            cmd.Parameters.AddWithValue("@heroSettingId", hero.Id);
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var imageUrl = PublicLinkSafety.NormalizeMediaUrl(reader.GetString(reader.GetOrdinal("image_url")));
+                if (imageUrl is null)
+                    continue;
+
+                hero.Slides.Add(new PublicHeroSlideDto
+                {
+                    Id = reader.GetInt32(reader.GetOrdinal("id")),
+                    HeroSettingId = reader.GetInt32(reader.GetOrdinal("hero_setting_id")),
+                    ImageUrl = imageUrl,
+                    Title = reader.IsDBNull(reader.GetOrdinal("title")) ? null : reader.GetString(reader.GetOrdinal("title")),
+                    Subtitle = reader.IsDBNull(reader.GetOrdinal("subtitle")) ? null : reader.GetString(reader.GetOrdinal("subtitle")),
+                    ButtonText = reader.IsDBNull(reader.GetOrdinal("button_text")) ? null : reader.GetString(reader.GetOrdinal("button_text")),
+                    ButtonUrl = PublicLinkSafety.NormalizeHref(
+                        reader.IsDBNull(reader.GetOrdinal("button_url")) ? null : reader.GetString(reader.GetOrdinal("button_url"))),
+                    ButtonTarget = reader.IsDBNull(reader.GetOrdinal("button_target")) ? "_self" : reader.GetString(reader.GetOrdinal("button_target")),
+                    TextAlign = reader.IsDBNull(reader.GetOrdinal("text_align")) ? "middle-center" : reader.GetString(reader.GetOrdinal("text_align")),
+                    SortOrder = reader.GetInt32(reader.GetOrdinal("sort_order")),
+                    IsActive = true
+                });
+            }
+        }
 
         return hero;
     }

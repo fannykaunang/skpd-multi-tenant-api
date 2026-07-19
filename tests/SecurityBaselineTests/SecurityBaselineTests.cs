@@ -109,7 +109,7 @@ public sealed class SecurityBaselineTests(SecurityDatabaseFixture fixture)
             FROM refresh_tokens rt
             WHERE rt.token = @token";
         command.Parameters.AddWithValue("@userId", fixture.UserId);
-        command.Parameters.AddWithValue("@token", fixture.RefreshToken);
+        command.Parameters.AddWithValue("@token", SecurityDatabaseFixture.HashToken(fixture.RefreshToken));
         await using var reader = await command.ExecuteReaderAsync();
         Assert.True(await reader.ReadAsync());
         Assert.True(reader.GetBoolean("revoked"));

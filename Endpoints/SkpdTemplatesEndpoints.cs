@@ -98,7 +98,8 @@ public static class SkpdTemplatesEndpoints
 
         // ─── Public (tenant-facing, no auth) ────────────────────────
 
-        // GET template settings by skpdId (untuk tampilan tenant publik)
+        // Deprecated compatibility endpoint. Canonical public theme data is
+        // GET /api/v1/public/render-config?host={exact-host}.
         app.MapGet("/api/v1/skpd-templates/public", async (
             string host,
             ITenantResolver tenantResolver,
@@ -112,7 +113,21 @@ public static class SkpdTemplatesEndpoints
             var setting = await service.GetBySkpdIdAsync(skpdId.Value, ct);
             if (setting is null)
                 return Results.NotFound();
-            return Results.Ok(setting);
+
+            return Results.Ok(new
+            {
+                setting.Id,
+                setting.SkpdId,
+                setting.TemplateId,
+                setting.PrimaryColor,
+                setting.SecondaryColor,
+                setting.FontFamily,
+                setting.HeaderStyle,
+                setting.FooterStyle,
+                setting.HeroLayout,
+                setting.CreatedAt,
+                setting.UpdatedAt
+            });
         })
         .WithTags("SKPD Templates")
         .RequireRateLimiting("PublicPolicy")

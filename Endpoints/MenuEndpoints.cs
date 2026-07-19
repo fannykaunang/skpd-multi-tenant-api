@@ -9,9 +9,8 @@ public static class MenuEndpoints
 {
     public static IEndpointRouteBuilder MapMenuEndpoints(this IEndpointRouteBuilder app)
     {
-        // Public tenant endpoint (no auth):
-        // GET /api/v1/menus/public?skpdId={skpdId}
-        // Returns the latest menu for a SKPD with its nested items.
+        // Deprecated compatibility endpoint. Canonical public navigation is
+        // GET /api/v1/public/render-config?host={exact-host}.
         app.MapGet("/api/v1/menus/public", async (
             string host,
             ITenantResolver tenantResolver,
@@ -22,12 +21,7 @@ public static class MenuEndpoints
             if (!skpdId.HasValue)
                 return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
 
-            var menus = await service.GetAllAsync(skpdId.Value, ct);
-            var selected = menus.FirstOrDefault();
-            if (selected is null)
-                return Results.NotFound(new { status = "error", message = "Menu tidak ditemukan." });
-
-            var detail = await service.GetByIdAsync(selected.Id, ct);
+            var detail = await service.GetPublicBySkpdIdAsync(skpdId.Value, ct);
             if (detail is null)
                 return Results.NotFound(new { status = "error", message = "Menu tidak ditemukan." });
 

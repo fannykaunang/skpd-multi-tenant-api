@@ -1,6 +1,6 @@
 ﻿# Public Render Config QA
 
-Generated at: 2026-07-12 01.31.38 +09:00
+Generated at: 2026-07-19 18.58.08 +09:00
 API: `http://localhost:5102/api/v1`
 Frontend: `http://localhost:3005`
 Public host: `qa-render-contract.merauke.go.id`
@@ -10,6 +10,8 @@ Driver: Chrome CDP headless
 
 SKPD: `33` / `qa-render-contract` / `QA Render Contract SKPD`
 Template: `3` / `qa-render-contract-template`
+Hero setting: `11`
+Active hero slide: `62`
 
 ## Checks
 
@@ -22,7 +24,7 @@ Template: `3` / `qa-render-contract-template`
 | Unknown tenant path | `404` | `404` | PASS |
 | Tenant API blocked | `404` | `404` | PASS |
 | Direct internal route blocked | `404` | `404` | PASS |
-| Warm cache hero title | `QA Render Hero Marker` | `QA Render Hero Marker` | PASS |
+| Active slide title before browser mutation | `QA Render Hero Slide Marker` | `QA Render Hero Slide Marker` | PASS |
 | Response status | `success` | `success` | PASS |
 | Tenant slug | `qa-render-contract` | `qa-render-contract` | PASS |
 | Tenant active | `true` | `true` | PASS |
@@ -44,10 +46,18 @@ Template: `3` / `qa-render-contract-template`
 | Renderer registered: QA_RENDER_NEWS | `registered` | `registered` | PASS |
 | Data source registered: QA_RENDER_NEWS | `registered` | `registered` | PASS |
 | Renderer/data-source pair: QA_RENDER_NEWS | `allowed` | `allowed` | PASS |
-| Hero data title after cache invalidation | `QA Render Hero Cache Invalidated` | `QA Render Hero Cache Invalidated` | PASS |
+| Hero parent title after backend cache invalidation | `QA Render Hero Cache Invalidated` | `QA Render Hero Cache Invalidated` | PASS |
 | About config marker | `QA_RENDER_CONFIG_MARKER` | `QA_RENDER_CONFIG_MARKER` | PASS |
 | News data shape | `array` | `array` | PASS |
 | Public host under test | `qa-render-contract.merauke.go.id` | `qa-render-contract.merauke.go.id` | PASS |
+| Next.js initial browser cache revalidation trigger | `saved` | `saved` | PASS |
+| Initial active slide browser heading | `visible` | `visible` | PASS |
+| Hero slide mutation response | `2xx` | `2xx` | PASS |
+| Active slide row after mutation | `QA Render Hero Slide Cache Invalidated` | `QA Render Hero Slide Cache Invalidated` | PASS |
+| Active slide title after backend render-config invalidation | `QA Render Hero Slide Cache Invalidated` | `QA Render Hero Slide Cache Invalidated` | PASS |
+| Next.js browser cache revalidation trigger | `saved` | `saved` | PASS |
+| Active slide browser heading after revalidation | `visible` | `visible` | PASS |
+| Fixture cleanup | `restored` | `restored` | PASS |
 
 ## Sections
 
@@ -64,9 +74,11 @@ URL: `http://qa-render-contract.merauke.go.id:3005/`
 Final path: `/`
 Final hostname: `qa-render-contract.merauke.go.id`
 Client navigation: `/berita`
-Canonical: `http://qa-render-contract.merauke.go.id:3005/`
-Open Graph URL: `http://qa-render-contract.merauke.go.id:3005`
+Canonical: `https://qa-render-contract.merauke.go.id:3005/`
+Open Graph URL: `https://qa-render-contract.merauke.go.id:3005`
 Internal prefix leaked: `False`
+Initial slide heading visible: `True`
+Final slide heading visible: `True`
 Screenshot: `E:\Web\skpd-multi-tenant\skpd-multi-tenant-api\Docs\qa\screenshots\public-render-config-qa-render-contract.png`
 Missing text: -
 Result: PASS

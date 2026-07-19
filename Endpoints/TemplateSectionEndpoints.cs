@@ -10,16 +10,21 @@ public static class TemplateSectionEndpoints
     {
         // ── Public endpoint (no auth) ─────────────────────────────────────────
         app.MapGet("/api/v1/template-sections/public", async (
-            int templateId,
+            int? templateId,
+            string host,
+            ITenantResolver tenantResolver,
             ITemplateSectionService service,
             CancellationToken ct) =>
         {
-            var items = await service.GetAllByTemplateIdAsync(templateId, ct);
-            var sorted = items
-                .Where(s => s.HasSectionDefinition && s.IsDefinitionActive == true)
-                .OrderBy(s => s.DefaultOrder)
-                .ThenBy(s => s.Id);
-            return Results.Ok(sorted);
+            var skpdId = await tenantResolver.ResolveSkpdIdByHostAsync(host, ct);
+            if (!skpdId.HasValue)
+                return Results.NotFound(new { status = "error", message = "Tenant tidak ditemukan." });
+
+            var items = await service.GetPublicByTenantTemplateAsync(skpdId.Value, templateId, ct);
+            if (items is null)
+                return Results.NotFound(new { status = "error", message = "Template tenant tidak ditemukan." });
+
+            return Results.Ok(items);
         })
         .WithTags("Template Sections")
         .RequireRateLimiting("PublicPolicy")

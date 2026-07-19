@@ -12,6 +12,7 @@ public interface IMenuService
     // Menu list + CRUD
     Task<IReadOnlyList<MenuSummary>> GetAllAsync(int? skpdId, CancellationToken ct = default);
     Task<MenuResponse?> GetByIdAsync(int id, CancellationToken ct = default);
+    Task<MenuResponse?> GetPublicBySkpdIdAsync(int skpdId, CancellationToken ct = default);
     Task<MenuResponse> CreateMenuAsync(int skpdId, CreateMenuRequest request, CancellationToken ct = default);
     Task<bool> UpdateMenuAsync(int id, UpdateMenuRequest request, CancellationToken ct = default);
     Task<bool> DeleteMenuAsync(int id, CancellationToken ct = default);
@@ -99,6 +100,86 @@ public sealed class MenuService(IMySqlConnectionFactory connectionFactory) : IMe
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(ct);
         return await GetByIdInternalAsync(connection, id, ct);
+    }
+
+    public async Task<MenuResponse?> GetPublicBySkpdIdAsync(int skpdId, CancellationToken ct = default)
+    {
+        await using var connection = await connectionFactory.CreateOpenConnectionAsync(ct);
+
+        MenuResponse? menu;
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT id, skpd_id, name, created_at
+                FROM menus
+                WHERE skpd_id = @skpdId
+                ORDER BY id ASC
+                LIMIT 1
+                """;
+            cmd.Parameters.AddWithValue("@skpdId", skpdId);
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            if (!await reader.ReadAsync(ct))
+                return null;
+
+            menu = new MenuResponse
+            {
+                Id = reader.GetInt32("id"),
+                SkpdId = reader.GetInt32("skpd_id"),
+                Name = reader.GetString("name"),
+                CreatedAt = reader.GetDateTime("created_at")
+            };
+        }
+
+        var flatItems = new List<PublicMenuItemDto>();
+        await using (var cmd = connection.CreateCommand())
+        {
+            cmd.CommandText = """
+                SELECT mi.id, mi.parent_id, mi.page_id, mi.title, mi.url, mi.sort_order,
+                       p.slug AS page_slug, p.title AS page_title
+                FROM menu_items mi
+                LEFT JOIN pages p
+                    ON p.id = mi.page_id
+                   AND p.skpd_id = @skpdId
+                   AND p.status = 'published'
+                   AND p.deleted_at IS NULL
+                WHERE mi.menu_id = @menuId
+                  AND mi.is_active = 1
+                  AND (mi.page_id IS NULL OR p.id IS NOT NULL)
+                ORDER BY mi.sort_order ASC, mi.id ASC
+                """;
+            cmd.Parameters.AddWithValue("@menuId", menu.Id);
+            cmd.Parameters.AddWithValue("@skpdId", skpdId);
+
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var pageSlug = reader.IsDBNull("page_slug") ? null : reader.GetString("page_slug");
+                var rawUrl = reader.IsDBNull("url") ? null : reader.GetString("url");
+                var url = !string.IsNullOrWhiteSpace(pageSlug)
+                    ? $"/halaman/{pageSlug}"
+                    : PublicLinkSafety.NormalizeHref(rawUrl);
+
+                if (url is null)
+                    continue;
+
+                flatItems.Add(new PublicMenuItemDto
+                {
+                    Id = reader.GetInt32("id"),
+                    ParentId = reader.IsDBNull("parent_id") ? null : reader.GetInt32("parent_id"),
+                    PageId = reader.IsDBNull("page_id") ? null : reader.GetInt64("page_id"),
+                    PageSlug = pageSlug,
+                    PageTitle = reader.IsDBNull("page_title") ? null : reader.GetString("page_title"),
+                    Title = reader.IsDBNull("title") ? string.Empty : reader.GetString("title"),
+                    Url = url,
+                    SortOrder = reader.GetInt32("sort_order"),
+                    IsActive = true
+                });
+            }
+        }
+
+        menu.Items = ConvertPublicMenuTree(BuildPublicMenuTree(flatItems));
+        return menu;
     }
 
     public async Task<MenuResponse> CreateMenuAsync(int skpdId, CreateMenuRequest request, CancellationToken ct = default)
@@ -583,6 +664,54 @@ public sealed class MenuService(IMySqlConnectionFactory connectionFactory) : IMe
 
         return depth;
     }
+
+    private static List<PublicMenuItemDto> BuildPublicMenuTree(IReadOnlyList<PublicMenuItemDto> items)
+    {
+        var map = items.ToDictionary(item => item.Id);
+        var roots = new List<PublicMenuItemDto>();
+
+        foreach (var item in items)
+        {
+            if (item.ParentId is null)
+            {
+                roots.Add(item);
+                continue;
+            }
+
+            if (map.TryGetValue(item.ParentId.Value, out var parent))
+                parent.Children.Add(item);
+        }
+
+        SortPublicMenuTree(roots);
+        return roots;
+    }
+
+    private static void SortPublicMenuTree(List<PublicMenuItemDto> nodes)
+    {
+        nodes.Sort(static (a, b) =>
+        {
+            var order = a.SortOrder.CompareTo(b.SortOrder);
+            return order != 0 ? order : a.Id.CompareTo(b.Id);
+        });
+
+        foreach (var node in nodes)
+            SortPublicMenuTree(node.Children);
+    }
+
+    private static List<MenuItemNode> ConvertPublicMenuTree(IEnumerable<PublicMenuItemDto> items) =>
+        items.Select(static item => new MenuItemNode
+        {
+            Id = item.Id,
+            ParentId = item.ParentId,
+            PageId = item.PageId,
+            PageSlug = item.PageSlug,
+            PageTitle = item.PageTitle,
+            Title = item.Title,
+            Url = item.Url,
+            SortOrder = item.SortOrder,
+            IsActive = true,
+            Children = ConvertPublicMenuTree(item.Children)
+        }).ToList();
 
     private static async Task<bool> IsPageInSameSkpdAsync(
         MySqlConnection connection,

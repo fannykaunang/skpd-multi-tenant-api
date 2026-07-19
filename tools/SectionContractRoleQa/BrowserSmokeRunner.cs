@@ -21,17 +21,34 @@ public sealed record BrowserSmokeReport(
     string ApiBaseUrl,
     string Driver,
     string Note,
+    BrowserPreflightResult QaRewritePreflight,
     string AnonymousRedirectPath,
     string SessionRecoveryPath,
     BrowserRedirectResult AdminRootRedirect,
     IReadOnlyList<BrowserRedirectResult> LegacyRedirects,
     IReadOnlyList<BrowserSmokeRoleResult> Results)
 {
-    public bool Pass => AnonymousRedirectPath == "/auth/login?returnUrl=%2Fadmin%2Fberita"
+    public bool Pass => QaRewritePreflight.Pass
+                        && AnonymousRedirectPath == "/auth/login?returnUrl=%2Fadmin%2Fberita"
                         && SessionRecoveryPath == "/admin/skpd"
                         && AdminRootRedirect.Pass
                         && LegacyRedirects.All(result => result.Pass)
                         && Results.All(result => result.Pass);
+}
+
+public sealed record BrowserPreflightResult(
+    string Label,
+    int FrontendStatus,
+    int CsrfStatus,
+    int PublicApiStatus,
+    string FailureReason)
+{
+    public bool Pass => FrontendStatus > 0
+                        && FrontendStatus < 500
+                        && CsrfStatus == 200
+                        && PublicApiStatus != 404
+                        && PublicApiStatus < 500
+                        && string.IsNullOrWhiteSpace(FailureReason);
 }
 
 public sealed record BrowserRedirectResult(
@@ -46,6 +63,7 @@ public sealed record BrowserRedirectResult(
 public sealed record BrowserSmokeRoleResult(
     string Key,
     BrowserSmokeUser User,
+    BrowserAuthProbe Auth,
     string DashboardPath,
     BrowserSmokeMenuResult Menu,
     IReadOnlyList<BrowserRouteResult> AllowedResults,
@@ -53,7 +71,8 @@ public sealed record BrowserSmokeRoleResult(
     string ScreenshotPath)
 {
     public bool Pass =>
-        DashboardPath == "/admin/dashboard"
+        Auth.Pass
+        && DashboardPath == "/admin/dashboard"
         && Menu.MissingVisible.Count == 0
         && Menu.LeakedHidden.Count == 0
         && AllowedResults.All(result => result.Pass)
@@ -61,8 +80,37 @@ public sealed record BrowserSmokeRoleResult(
 }
 
 public sealed record BrowserSmokeUser(
+    string Id,
     string Username,
-    IReadOnlyList<string> Permissions);
+    int? SkpdId,
+    IReadOnlyList<string> Roles,
+    IReadOnlyList<string> Permissions,
+    bool IsSuperAdmin);
+
+public sealed record BrowserAuthProbe(
+    int CsrfStatus,
+    int LoginStatus,
+    int VerifyOtpStatus,
+    int AuthMeStatus,
+    string FinalPath,
+    IReadOnlyList<BrowserCookieMetadata> Cookies,
+    string FailureReason)
+{
+    public bool Pass => CsrfStatus == 200
+                        && LoginStatus == 200
+                        && VerifyOtpStatus == 200
+                        && AuthMeStatus == 200
+                        && string.IsNullOrWhiteSpace(FailureReason);
+}
+
+public sealed record BrowserCookieMetadata(
+    string Name,
+    string Domain,
+    string Path,
+    bool Secure,
+    bool HttpOnly,
+    string SameSite,
+    bool HasExpiry);
 
 public sealed record BrowserSmokeMenuResult(
     IReadOnlyList<string> MissingVisible,
@@ -178,12 +226,14 @@ internal static class BrowserSmokeRunner
     public static async Task<BrowserSmokeReport> RunAsync(
         IReadOnlyList<BrowserSeed> seeds,
         BrowserSmokeOptions options,
+        Func<string, CancellationToken, Task<string>> getOtpAsync,
         CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(Path.GetDirectoryName(options.ReportPath)!);
         Directory.CreateDirectory(Path.GetDirectoryName(options.JsonReportPath)!);
         Directory.CreateDirectory(options.ScreenshotDir);
 
+        var qaRewritePreflight = await RunQaRewritePreflightAsync(options, cancellationToken);
         var adminRootRedirect = await CheckRedirectAsync(
             options.FrontendBaseUrl,
             "/admin",
@@ -239,30 +289,14 @@ internal static class BrowserSmokeRunner
                 5000,
                 cancellationToken);
 
-            var results = new List<BrowserSmokeRoleResult>();
             var sessionRecoveryPath = string.Empty;
-            foreach (var scenario in Scenarios)
+            if (qaRewritePreflight.Pass)
             {
-                var seed = seeds.FirstOrDefault(item =>
-                    item.Key.Equals(scenario.SeedKey, StringComparison.OrdinalIgnoreCase));
-                if (seed is null)
-                    throw new InvalidOperationException($"Browser seed tidak ditemukan: {scenario.SeedKey}");
-
-                var auth = await VerifyOtpToCookiesAsync(seed, options.ApiBaseUrl, cancellationToken);
-                await SetAuthCookiesAsync(cdp, auth.Cookies, options, cancellationToken);
-
-                if (sessionRecoveryPath.Length == 0)
+                var recoverySeed = seeds.First();
+                var recoveryAuth = await LoginSameOriginAsync(cdp, recoverySeed, options.FrontendBaseUrl, getOtpAsync, cancellationToken);
+                if (recoveryAuth.Probe.Pass)
                 {
-                    var accessCookie = auth.Cookies.First(cookie =>
-                        cookie.Name.EndsWith("skpd-access", StringComparison.Ordinal));
-                    await cdp.SendAsync(
-                        "Network.deleteCookies",
-                        new Dictionary<string, object?>
-                        {
-                            ["name"] = accessCookie.Name,
-                            ["url"] = GetOrigin(options.FrontendBaseUrl),
-                        },
-                        cancellationToken);
+                    await DeleteAccessCookieAsync(cdp, options.FrontendBaseUrl, cancellationToken);
                     sessionRecoveryPath = await NavigateWithOriginalUriAsync(
                         cdp,
                         options.FrontendBaseUrl,
@@ -270,24 +304,79 @@ internal static class BrowserSmokeRunner
                         6000,
                         cancellationToken);
                 }
-
-                var dashboardPath = await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, "/admin/dashboard", 3200, cancellationToken);
-                await ExpandSidebarGroupsAsync(cdp, scenario.ExpandGroups, cancellationToken);
-                var menuInspection = await InspectMenuAsync(cdp, scenario.ExpectedVisible, scenario.ExpectedHidden, cancellationToken);
-                var screenshotPath = await SaveScreenshotAsync(cdp, options.ScreenshotDir, scenario.Key, cancellationToken);
-
-                var allowedResults = new List<BrowserRouteResult>();
-                foreach (var route in scenario.Allowed)
+                else
                 {
-                    var finalPath = await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, route, 3000, cancellationToken);
-                    allowedResults.Add(new BrowserRouteResult(route, finalPath, finalPath == route));
+                    sessionRecoveryPath = $"browser-auth-failed:{recoveryAuth.Probe.FailureReason}";
+                }
+            }
+            else
+            {
+                sessionRecoveryPath = "SKIPPED qa-api-rewrite-not-active";
+            }
+
+            var results = new List<BrowserSmokeRoleResult>();
+            foreach (var scenario in Scenarios)
+            {
+                var seed = seeds.FirstOrDefault(item =>
+                    item.Key.Equals(scenario.SeedKey, StringComparison.OrdinalIgnoreCase));
+                if (seed is null)
+                    throw new InvalidOperationException($"Browser seed tidak ditemukan: {scenario.SeedKey}");
+
+                BrowserAuthSession auth;
+                if (qaRewritePreflight.Pass)
+                {
+                    auth = await LoginSameOriginAsync(cdp, seed, options.FrontendBaseUrl, getOtpAsync, cancellationToken);
+                    await SetSidebarCookieAsync(cdp, options, cancellationToken);
+                }
+                else
+                {
+                    auth = new BrowserAuthSession(
+                        new BrowserAuthProbe(0, 0, 0, 0, "SKIPPED", [], "qa-api-rewrite-not-active"),
+                        new BrowserSmokeUser(string.Empty, seed.Username, null, [], [], false));
                 }
 
+                var allowedResults = new List<BrowserRouteResult>();
                 var blockedResults = new List<BrowserRouteResult>();
-                foreach (var route in scenario.Blocked)
+                var dashboardPath = "SKIPPED";
+                BrowserMenuInspection menuInspection = BrowserMenuInspection.Empty;
+                var screenshotPath = string.Empty;
+
+                if (auth.Probe.Pass)
                 {
-                    var finalPath = await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, route, 3200, cancellationToken);
-                    blockedResults.Add(new BrowserRouteResult(route, finalPath, finalPath == "/admin/dashboard"));
+                    dashboardPath = await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, "/admin/dashboard", 3200, cancellationToken);
+                    if (dashboardPath.StartsWith("/admin/", StringComparison.Ordinal))
+                    {
+                        await ExpandSidebarGroupsAsync(cdp, scenario.ExpandGroups, cancellationToken);
+                        menuInspection = await InspectMenuAsync(cdp, scenario.ExpectedVisible, scenario.ExpectedHidden, cancellationToken);
+                        screenshotPath = await SaveScreenshotAsync(cdp, options.ScreenshotDir, scenario.Key, cancellationToken);
+
+                        foreach (var route in scenario.Allowed)
+                        {
+                            var finalPath = await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, route, 3000, cancellationToken);
+                            allowedResults.Add(new BrowserRouteResult(route, finalPath, finalPath == route));
+                        }
+
+                        foreach (var route in scenario.Blocked)
+                        {
+                            var finalPath = await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, route, 3200, cancellationToken);
+                            blockedResults.Add(new BrowserRouteResult(route, finalPath, finalPath == "/admin/dashboard"));
+                        }
+                    }
+                    else
+                    {
+                        screenshotPath = await SaveScreenshotAsync(cdp, options.ScreenshotDir, scenario.Key, cancellationToken);
+                        foreach (var route in scenario.Allowed)
+                            allowedResults.Add(new BrowserRouteResult(route, dashboardPath, false));
+                        foreach (var route in scenario.Blocked)
+                            blockedResults.Add(new BrowserRouteResult(route, dashboardPath, false));
+                    }
+                }
+                else
+                {
+                    foreach (var route in scenario.Allowed)
+                        allowedResults.Add(new BrowserRouteResult(route, "SKIPPED browser-auth-failed", false));
+                    foreach (var route in scenario.Blocked)
+                        blockedResults.Add(new BrowserRouteResult(route, "SKIPPED browser-auth-failed", false));
                 }
 
                 var missingVisible = menuInspection.VisibleResult
@@ -302,6 +391,7 @@ internal static class BrowserSmokeRunner
                 results.Add(new BrowserSmokeRoleResult(
                     scenario.Key,
                     auth.User,
+                    auth.Probe,
                     dashboardPath,
                     new BrowserSmokeMenuResult(
                         missingVisible,
@@ -318,7 +408,8 @@ internal static class BrowserSmokeRunner
                 options.FrontendBaseUrl,
                 options.ApiBaseUrl,
                 "Chrome CDP headless",
-                "Sidebar groups are expanded before visual menu assertions.",
+                "QA permission profiles use same-origin browser auth before visual assertions.",
+                qaRewritePreflight,
                 anonymousRedirectPath,
                 sessionRecoveryPath,
                 adminRootRedirect,
@@ -390,76 +481,197 @@ internal static class BrowserSmokeRunner
         throw new InvalidOperationException($"Chrome CDP tidak siap pada port {port}.");
     }
 
-    private static async Task<BrowserAuthSession> VerifyOtpToCookiesAsync(
-        BrowserSeed seed,
-        string apiBaseUrl,
-        CancellationToken cancellationToken)
-    {
-        var baseUri = new Uri(EnsureTrailingSlash(apiBaseUrl));
-        using var client = new HttpClient();
-        using var verifyResponse = await client.PostAsync(
-            new Uri(baseUri, "auth/verify-otp"),
-            JsonBody(new { usernameOrEmail = seed.Email, code = seed.Otp }),
-            cancellationToken);
-
-        var setCookies = verifyResponse.Headers.TryGetValues("Set-Cookie", out var rawSetCookies)
-            ? rawSetCookies.Select(ParseSetCookie).Where(cookie => cookie.Name.Length > 0).ToArray()
-            : [];
-
-        if (!verifyResponse.IsSuccessStatusCode)
-        {
-            var body = await verifyResponse.Content.ReadAsStringAsync(cancellationToken);
-            throw new InvalidOperationException(
-                $"auth/verify-otp browser smoke gagal untuk {seed.Key}: {(int)verifyResponse.StatusCode} {verifyResponse.StatusCode}. {body}");
-        }
-
-        if (!setCookies.Any(cookie => cookie.Name.EndsWith("skpd-access", StringComparison.Ordinal)))
-            throw new InvalidOperationException($"Access cookie tidak ditemukan untuk browser smoke {seed.Key}.");
-
-        using var meRequest = new HttpRequestMessage(HttpMethod.Get, new Uri(baseUri, "auth/me"));
-        meRequest.Headers.Add("Cookie", string.Join("; ", setCookies.Select(cookie => $"{cookie.Name}={cookie.Value}")));
-        using var meResponse = await client.SendAsync(meRequest, cancellationToken);
-        if (!meResponse.IsSuccessStatusCode)
-        {
-            var body = await meResponse.Content.ReadAsStringAsync(cancellationToken);
-            throw new InvalidOperationException(
-                $"auth/me browser smoke gagal untuk {seed.Key}: {(int)meResponse.StatusCode} {meResponse.StatusCode}. {body}");
-        }
-
-        await using var stream = await meResponse.Content.ReadAsStreamAsync(cancellationToken);
-        var user = await JsonSerializer.DeserializeAsync<BrowserSmokeUser>(stream, JsonOptions, cancellationToken)
-            ?? throw new InvalidOperationException($"Gagal membaca auth/me untuk browser smoke {seed.Key}.");
-
-        return new BrowserAuthSession(setCookies, user);
-    }
-
-    private static async Task SetAuthCookiesAsync(
-        CdpClient cdp,
-        IReadOnlyList<BrowserCookie> cookies,
+    private static async Task<BrowserPreflightResult> RunQaRewritePreflightAsync(
         BrowserSmokeOptions options,
         CancellationToken cancellationToken)
     {
-        await cdp.SendAsync("Network.clearBrowserCookies", cancellationToken: cancellationToken);
+        using var client = new HttpClient(new HttpClientHandler { AllowAutoRedirect = false });
+        var frontendStatus = 0;
+        var csrfStatus = 0;
+        var publicStatus = 0;
+        var failure = string.Empty;
 
-        var apiOrigin = GetOrigin(options.ApiBaseUrl);
-        foreach (var cookie in cookies)
+        try
         {
-            var payload = new Dictionary<string, object?>
-            {
-                ["url"] = apiOrigin,
-                ["name"] = cookie.Name,
-                ["value"] = cookie.Value,
-                ["path"] = string.IsNullOrWhiteSpace(cookie.Path) ? "/" : cookie.Path,
-                ["httpOnly"] = cookie.HttpOnly,
-                ["secure"] = false,
-                ["sameSite"] = cookie.SameSite ?? "Lax",
-            };
-            if (cookie.ExpiresAtUnixSeconds.HasValue)
-                payload["expires"] = cookie.ExpiresAtUnixSeconds.Value;
+            using var frontend = await client.GetAsync(options.FrontendBaseUrl.TrimEnd('/') + "/", cancellationToken);
+            frontendStatus = (int)frontend.StatusCode;
 
-            await cdp.SendAsync("Network.setCookie", payload, cancellationToken);
+            using var csrf = await client.GetAsync(options.FrontendBaseUrl.TrimEnd('/') + "/api/v1/auth/csrf", cancellationToken);
+            csrfStatus = (int)csrf.StatusCode;
+            if (csrfStatus == 404)
+                failure = "qa-api-rewrite-not-active";
+
+            using var publicApi = await client.GetAsync(options.FrontendBaseUrl.TrimEnd('/') + "/api/v1/auth/me", cancellationToken);
+            publicStatus = (int)publicApi.StatusCode;
+            if (string.IsNullOrWhiteSpace(failure) && publicStatus == 404)
+                failure = "qa-api-rewrite-auth-me-check-404";
+        }
+        catch (Exception ex)
+        {
+            failure = $"preflight-error:{ex.GetType().Name}";
         }
 
+        return new BrowserPreflightResult(
+            "QA same-origin API rewrite preflight",
+            frontendStatus,
+            csrfStatus,
+            publicStatus,
+            failure);
+    }
+
+    private static async Task<BrowserAuthSession> LoginSameOriginAsync(
+        CdpClient cdp,
+        BrowserSeed seed,
+        string frontendBaseUrl,
+        Func<string, CancellationToken, Task<string>> getOtpAsync,
+        CancellationToken cancellationToken)
+    {
+        await cdp.SendAsync("Network.clearBrowserCookies", cancellationToken: cancellationToken);
+        await cdp.SendAsync(
+            "Page.navigate",
+            new Dictionary<string, object?> { ["url"] = frontendBaseUrl.TrimEnd('/') + "/" },
+            cancellationToken);
+        await Task.Delay(1000, cancellationToken);
+
+        var loginExpression = $$"""
+        (async () => {
+          const result = {
+            csrfStatus: 0,
+            loginStatus: 0,
+            authMeStatus: 0,
+            finalPath: location.pathname + location.search,
+            failureReason: '',
+            csrfToken: ''
+          };
+          try {
+            const csrf = await fetch('/api/v1/auth/csrf', { credentials: 'same-origin', cache: 'no-store' });
+            result.csrfStatus = csrf.status;
+            if (!csrf.ok) {
+              result.failureReason = `csrf-${csrf.status}`;
+              return result;
+            }
+            const csrfBody = await csrf.json();
+            const csrfToken = csrfBody.token;
+            result.csrfToken = csrfToken;
+
+            const login = await fetch('/api/v1/auth/login', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': csrfToken },
+              body: JSON.stringify({ usernameOrEmail: {{JsonSerializer.Serialize(seed.Email)}}, password: {{JsonSerializer.Serialize(seed.Password)}} })
+            });
+            result.loginStatus = login.status;
+            if (!login.ok) {
+              result.failureReason = `login-${login.status}`;
+              return result;
+            }
+            return result;
+          } catch (error) {
+            result.failureReason = `exception:${error && error.name ? error.name : 'Error'}`;
+            return result;
+          }
+        })()
+        """;
+
+        var login = await EvaluateJsonAsync<SameOriginLoginResult>(cdp, loginExpression, cancellationToken)
+            ?? new SameOriginLoginResult(FailureReason: "login-result-empty");
+        var otp = string.IsNullOrWhiteSpace(login.FailureReason)
+            ? await getOtpAsync(seed.Email, cancellationToken)
+            : string.Empty;
+
+        var verifyExpression = $$"""
+        (async () => {
+          const result = {
+            verifyOtpStatus: 0,
+            authMeStatus: 0,
+            finalPath: location.pathname + location.search,
+            failureReason: '',
+            user: null
+          };
+          try {
+            const verify = await fetch('/api/v1/auth/verify-otp', {
+              method: 'POST',
+              credentials: 'same-origin',
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': {{JsonSerializer.Serialize(login.CsrfToken ?? string.Empty)}} },
+              body: JSON.stringify({ usernameOrEmail: {{JsonSerializer.Serialize(seed.Email)}}, code: {{JsonSerializer.Serialize(otp)}} })
+            });
+            result.verifyOtpStatus = verify.status;
+            if (!verify.ok) {
+              result.failureReason = `verify-otp-${verify.status}`;
+              return result;
+            }
+
+            const me = await fetch('/api/v1/auth/me', { credentials: 'same-origin', cache: 'no-store' });
+            result.authMeStatus = me.status;
+            if (!me.ok) {
+              result.failureReason = `auth-me-${me.status}`;
+              return result;
+            }
+            result.user = await me.json();
+            result.finalPath = location.pathname + location.search;
+            return result;
+          } catch (error) {
+            result.failureReason = `exception:${error && error.name ? error.name : 'Error'}`;
+            return result;
+          }
+        })()
+        """;
+
+        var verify = string.IsNullOrWhiteSpace(login.FailureReason)
+            ? await EvaluateJsonAsync<SameOriginVerifyResult>(cdp, verifyExpression, cancellationToken)
+            : new SameOriginVerifyResult(FailureReason: login.FailureReason);
+        var auth = new SameOriginAuthResult(
+            login.CsrfStatus,
+            login.LoginStatus,
+            verify?.VerifyOtpStatus ?? 0,
+            verify?.AuthMeStatus ?? 0,
+            verify?.FinalPath,
+            string.IsNullOrWhiteSpace(login.FailureReason) ? verify?.FailureReason : login.FailureReason,
+            verify?.User);
+
+        var cookies = await GetCookieMetadataAsync(cdp, frontendBaseUrl, cancellationToken);
+        var user = auth.User is not null
+            ? new BrowserSmokeUser(
+                auth.User.Id,
+                auth.User.Username,
+                auth.User.SkpdId,
+                auth.User.Roles,
+                auth.User.Permissions,
+                auth.User.IsSuperAdmin)
+            : new BrowserSmokeUser(string.Empty, seed.Username, null, [], [], false);
+
+        return new BrowserAuthSession(
+            new BrowserAuthProbe(
+                auth.CsrfStatus,
+                auth.LoginStatus,
+                auth.VerifyOtpStatus,
+                auth.AuthMeStatus,
+                auth.FinalPath ?? string.Empty,
+                cookies,
+                auth.FailureReason ?? string.Empty),
+            user);
+    }
+
+    private static async Task DeleteAccessCookieAsync(
+        CdpClient cdp,
+        string frontendBaseUrl,
+        CancellationToken cancellationToken)
+    {
+        await cdp.SendAsync(
+            "Network.deleteCookies",
+            new Dictionary<string, object?>
+            {
+                ["name"] = "skpd-access",
+                ["url"] = GetOrigin(frontendBaseUrl),
+            },
+            cancellationToken);
+    }
+
+    private static async Task SetSidebarCookieAsync(
+        CdpClient cdp,
+        BrowserSmokeOptions options,
+        CancellationToken cancellationToken)
+    {
         await cdp.SendAsync(
             "Network.setCookie",
             new Dictionary<string, object?>
@@ -611,6 +823,51 @@ internal static class BrowserSmokeRunner
             ?? throw new InvalidOperationException("Gagal membaca hasil inspeksi menu browser smoke.");
     }
 
+    private static async Task<T?> EvaluateJsonAsync<T>(
+        CdpClient cdp,
+        string expression,
+        CancellationToken cancellationToken)
+    {
+        var result = await EvaluateAsync(cdp, expression, cancellationToken);
+        var value = result.GetProperty("result").GetProperty("value");
+        return JsonSerializer.Deserialize<T>(value.GetRawText(), JsonOptions);
+    }
+
+    private static async Task<IReadOnlyList<BrowserCookieMetadata>> GetCookieMetadataAsync(
+        CdpClient cdp,
+        string frontendBaseUrl,
+        CancellationToken cancellationToken)
+    {
+        var result = await cdp.SendAsync(
+            "Network.getCookies",
+            new Dictionary<string, object?> { ["urls"] = new[] { GetOrigin(frontendBaseUrl) } },
+            cancellationToken);
+
+        if (!result.TryGetProperty("cookies", out var cookies) || cookies.ValueKind != JsonValueKind.Array)
+            return [];
+
+        var list = new List<BrowserCookieMetadata>();
+        foreach (var cookie in cookies.EnumerateArray())
+        {
+            var name = cookie.GetProperty("name").GetString() ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(name)) continue;
+            list.Add(new BrowserCookieMetadata(
+                name,
+                cookie.TryGetProperty("domain", out var domain) ? domain.GetString() ?? string.Empty : string.Empty,
+                cookie.TryGetProperty("path", out var path) ? path.GetString() ?? string.Empty : string.Empty,
+                cookie.TryGetProperty("secure", out var secure) && secure.GetBoolean(),
+                cookie.TryGetProperty("httpOnly", out var httpOnly) && httpOnly.GetBoolean(),
+                cookie.TryGetProperty("sameSite", out var sameSite) ? sameSite.GetString() ?? string.Empty : string.Empty,
+                cookie.TryGetProperty("expires", out var expires)
+                && expires.ValueKind == JsonValueKind.Number
+                && expires.GetDouble() > 0));
+        }
+
+        return list
+            .OrderBy(item => item.Name, StringComparer.Ordinal)
+            .ToArray();
+    }
+
     private static async Task<JsonElement> EvaluateAsync(
         CdpClient cdp,
         string expression,
@@ -663,6 +920,11 @@ internal static class BrowserSmokeRunner
         sb.AppendLine($"Note: {report.Note}");
         sb.AppendLine($"Frontend: `{report.FrontendBaseUrl}`");
         sb.AppendLine($"API: `{report.ApiBaseUrl}`");
+        sb.AppendLine($"QA same-origin rewrite preflight: {PassFail(report.QaRewritePreflight.Pass)} "
+                      + $"frontend={report.QaRewritePreflight.FrontendStatus} "
+                      + $"csrf={report.QaRewritePreflight.CsrfStatus} "
+                      + $"publicApi={report.QaRewritePreflight.PublicApiStatus} "
+                      + $"reason={EscapePipe(report.QaRewritePreflight.FailureReason.DefaultIfEmptyDash())}");
         sb.AppendLine($"Admin root: `{report.AdminRootRedirect.Source}` -> `{report.AdminRootRedirect.ActualLocation}` ({PassFail(report.AdminRootRedirect.Pass)})");
         sb.AppendLine($"Anonymous protected route: `/admin/berita` -> `{report.AnonymousRedirectPath}` ({PassFail(report.AnonymousRedirectPath == "/auth/login?returnUrl=%2Fadmin%2Fberita")})");
         sb.AppendLine($"Expired access with valid refresh: `/admin/skpd` -> `{report.SessionRecoveryPath}` ({PassFail(report.SessionRecoveryPath == "/admin/skpd")})");
@@ -673,7 +935,7 @@ internal static class BrowserSmokeRunner
             sb.AppendLine($"{PassFail(redirect.Pass)} {redirect.StatusCode} {redirect.Source} -> {redirect.ActualLocation}");
         sb.AppendLine("```");
         sb.AppendLine();
-        sb.AppendLine("| Role | Sidebar | Allowed routes | Blocked redirects | Screenshot | Result |");
+        sb.AppendLine("| QA permission profile | Sidebar | Allowed routes | Blocked redirects | Screenshot | Result |");
         sb.AppendLine("| --- | --- | --- | --- | --- | --- |");
         foreach (var result in report.Results)
         {
@@ -691,7 +953,24 @@ internal static class BrowserSmokeRunner
             sb.AppendLine($"## {result.Key}");
             sb.AppendLine();
             sb.AppendLine($"User: `{result.User.Username}`");
+            sb.AppendLine($"User ID: `{result.User.Id.DefaultIfEmptyDash()}`");
+            sb.AppendLine($"SKPD ID: `{(result.User.SkpdId.HasValue ? result.User.SkpdId.Value.ToString() : "-")}`");
+            sb.AppendLine($"Roles: {FormatPermissions(result.User.Roles)}");
             sb.AppendLine($"Permissions: {FormatPermissions(result.User.Permissions)}");
+            sb.AppendLine($"Browser auth: {PassFail(result.Auth.Pass)} "
+                          + $"csrf={result.Auth.CsrfStatus} login={result.Auth.LoginStatus} "
+                          + $"verifyOtp={result.Auth.VerifyOtpStatus} authMe={result.Auth.AuthMeStatus} "
+                          + $"reason={result.Auth.FailureReason.DefaultIfEmptyDash()}");
+            if (result.Auth.Cookies.Count > 0)
+            {
+                sb.AppendLine("Cookie metadata:");
+                sb.AppendLine("```text");
+                foreach (var cookie in result.Auth.Cookies)
+                {
+                    sb.AppendLine($"{cookie.Name}; domain={cookie.Domain}; path={cookie.Path}; secure={cookie.Secure}; httpOnly={cookie.HttpOnly}; sameSite={cookie.SameSite.DefaultIfEmptyDash()}; expiry={cookie.HasExpiry}");
+                }
+                sb.AppendLine("```");
+            }
             sb.AppendLine($"Screenshot: `{result.ScreenshotPath}`");
             sb.AppendLine();
             sb.AppendLine("Allowed routes:");
@@ -744,48 +1023,6 @@ internal static class BrowserSmokeRunner
         return ((IPEndPoint)listener.LocalEndpoint).Port;
     }
 
-    private static BrowserCookie ParseSetCookie(string raw)
-    {
-        var segments = raw.Split(';', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-        if (segments.Length == 0) return new BrowserCookie(string.Empty, string.Empty, "/", false, false, null, null);
-
-        var nameValueIndex = segments[0].IndexOf('=');
-        if (nameValueIndex <= 0) return new BrowserCookie(string.Empty, string.Empty, "/", false, false, null, null);
-
-        var name = segments[0][..nameValueIndex];
-        var value = segments[0][(nameValueIndex + 1)..];
-        var path = "/";
-        var httpOnly = false;
-        var secure = false;
-        string? sameSite = null;
-        double? expiresAtUnixSeconds = null;
-
-        foreach (var segment in segments.Skip(1))
-        {
-            var equalsIndex = segment.IndexOf('=');
-            var key = equalsIndex >= 0 ? segment[..equalsIndex] : segment;
-            var optionValue = equalsIndex >= 0 ? segment[(equalsIndex + 1)..] : string.Empty;
-
-            if (key.Equals("Path", StringComparison.OrdinalIgnoreCase))
-                path = optionValue;
-            else if (key.Equals("HttpOnly", StringComparison.OrdinalIgnoreCase))
-                httpOnly = true;
-            else if (key.Equals("Secure", StringComparison.OrdinalIgnoreCase))
-                secure = true;
-            else if (key.Equals("SameSite", StringComparison.OrdinalIgnoreCase))
-                sameSite = optionValue.Equals("Strict", StringComparison.OrdinalIgnoreCase)
-                    ? "Strict"
-                    : optionValue.Equals("None", StringComparison.OrdinalIgnoreCase)
-                        ? "None"
-                        : "Lax";
-            else if (key.Equals("Expires", StringComparison.OrdinalIgnoreCase)
-                     && DateTimeOffset.TryParse(optionValue, out var expiresAt))
-                expiresAtUnixSeconds = expiresAt.ToUnixTimeSeconds();
-        }
-
-        return new BrowserCookie(name, value, path, httpOnly, secure, sameSite, expiresAtUnixSeconds);
-    }
-
     private static string GetOrigin(string url)
     {
         var uri = new Uri(url);
@@ -795,19 +1032,6 @@ internal static class BrowserSmokeRunner
     private static string NormalizePath(string url)
     {
         return Uri.TryCreate(url, UriKind.Absolute, out var uri) ? uri.PathAndQuery : url;
-    }
-
-    private static string EnsureTrailingSlash(string value)
-    {
-        return value.EndsWith("/", StringComparison.Ordinal) ? value : $"{value}/";
-    }
-
-    private static StringContent JsonBody<T>(T value)
-    {
-        return new StringContent(
-            JsonSerializer.Serialize(value),
-            Encoding.UTF8,
-            "application/json");
     }
 
     private static string PassFail(bool value) => value ? "PASS" : "FAIL";
@@ -985,17 +1209,31 @@ internal sealed record BrowserSmokeScenario(
     IReadOnlyList<string> Blocked);
 
 internal sealed record BrowserAuthSession(
-    IReadOnlyList<BrowserCookie> Cookies,
+    BrowserAuthProbe Probe,
     BrowserSmokeUser User);
 
-internal sealed record BrowserCookie(
-    string Name,
-    string Value,
-    string Path,
-    bool HttpOnly,
-    bool Secure,
-    string? SameSite,
-    double? ExpiresAtUnixSeconds);
+internal sealed record SameOriginLoginResult(
+    int CsrfStatus = 0,
+    int LoginStatus = 0,
+    string? FinalPath = null,
+    string? FailureReason = null,
+    string? CsrfToken = null);
+
+internal sealed record SameOriginVerifyResult(
+    int VerifyOtpStatus = 0,
+    int AuthMeStatus = 0,
+    string? FinalPath = null,
+    string? FailureReason = null,
+    BrowserSmokeUser? User = null);
+
+internal sealed record SameOriginAuthResult(
+    int CsrfStatus = 0,
+    int LoginStatus = 0,
+    int VerifyOtpStatus = 0,
+    int AuthMeStatus = 0,
+    string? FinalPath = null,
+    string? FailureReason = null,
+    BrowserSmokeUser? User = null);
 
 internal sealed record BrowserMenuInspection(
     string Path,
@@ -1003,4 +1241,19 @@ internal sealed record BrowserMenuInspection(
     IReadOnlyList<string> Headings,
     Dictionary<string, bool> VisibleResult,
     Dictionary<string, bool> HiddenResult,
-    IReadOnlyList<string> TextSample);
+    IReadOnlyList<string> TextSample)
+{
+    public static BrowserMenuInspection Empty { get; } = new(
+        string.Empty,
+        string.Empty,
+        [],
+        [],
+        [],
+        []);
+}
+
+internal static class BrowserSmokeReportFormatting
+{
+    public static string DefaultIfEmptyDash(this string? value) =>
+        string.IsNullOrWhiteSpace(value) ? "-" : value;
+}

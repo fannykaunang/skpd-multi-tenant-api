@@ -186,7 +186,8 @@ public static class SkpdSectionsEndpoints
 
         // ─── Public (tenant-facing, no auth) ────────────────────────
 
-        // GET enabled sections by skpdId (untuk tampilan tenant publik)
+        // Deprecated compatibility endpoint. Canonical public sections are
+        // GET /api/v1/public/render-config?host={exact-host}.
         app.MapGet("/api/v1/skpd-sections/public", async (
             string host,
             ITenantResolver tenantResolver,
@@ -197,13 +198,8 @@ public static class SkpdSectionsEndpoints
             if (!skpdId.HasValue)
                 return Results.NotFound();
 
-            var items = await service.GetAllAsync(skpdId.Value, ct);
-            var enabled = items
-                .Where(s => s.IsEnabled)
-                .OrderBy(s => s.SortOrder)
-                .ThenBy(s => s.Id)
-                .ToList();
-            return Results.Ok(enabled);
+            var items = await service.GetPublicEnabledAsync(skpdId.Value, ct);
+            return Results.Ok(items);
         })
         .WithTags("SKPD Sections")
         .RequireRateLimiting("PublicPolicy")

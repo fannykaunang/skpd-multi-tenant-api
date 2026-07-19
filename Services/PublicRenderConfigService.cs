@@ -174,6 +174,7 @@ public sealed class PublicRenderConfigService(
                    AND p.deleted_at IS NULL
                 WHERE mi.menu_id = @menuId
                   AND mi.is_active = 1
+                  AND (mi.page_id IS NULL OR p.id IS NOT NULL)
                 ORDER BY mi.sort_order ASC, mi.id ASC
                 """;
             cmd.Parameters.AddWithValue("@menuId", menuId.Value);
@@ -184,6 +185,10 @@ public sealed class PublicRenderConfigService(
             {
                 var pageSlug = GetNullableString(reader, "page_slug");
                 var rawUrl = GetNullableString(reader, "url");
+                var url = ResolveMenuUrl(rawUrl, pageSlug);
+                if (url is null)
+                    continue;
+
                 flatItems.Add(new PublicMenuItemDto
                 {
                     Id = reader.GetInt32("id"),
@@ -192,7 +197,7 @@ public sealed class PublicRenderConfigService(
                     PageSlug = pageSlug,
                     PageTitle = GetNullableString(reader, "page_title"),
                     Title = GetNullableString(reader, "title") ?? string.Empty,
-                    Url = ResolveMenuUrl(rawUrl, pageSlug),
+                    Url = url,
                     SortOrder = reader.GetInt32("sort_order"),
                     IsActive = reader.GetBoolean("is_active")
                 });
@@ -232,8 +237,12 @@ public sealed class PublicRenderConfigService(
                 var sectionCode = GetNullableString(reader, "section_code");
                 if (string.IsNullOrWhiteSpace(sectionCode))
                     continue;
+                sectionCode = NormalizeSectionCode(sectionCode);
 
                 var definition = MapSectionDefinition(reader, sectionCode);
+                if (!PublicSectionContract.IsValidDefinition(definition.RendererKey, definition.DataSourceKey))
+                    continue;
+
                 drafts[sectionCode] = new SectionDraft
                 {
                     Id = null,
@@ -258,7 +267,7 @@ public sealed class PublicRenderConfigService(
                        sd.display_name, sd.renderer_key, sd.data_source_key,
                        sd.default_limit, sd.config_schema
                 FROM skpd_sections ss
-                LEFT JOIN section_definitions sd
+                INNER JOIN section_definitions sd
                     ON sd.section_code = ss.section_code
                    AND sd.is_active = 1
                 WHERE ss.skpd_id = @skpdId
@@ -272,8 +281,12 @@ public sealed class PublicRenderConfigService(
                 var sectionCode = GetNullableString(reader, "section_code");
                 if (string.IsNullOrWhiteSpace(sectionCode))
                     continue;
+                sectionCode = NormalizeSectionCode(sectionCode);
 
                 var definition = MapSectionDefinition(reader, sectionCode);
+                if (!PublicSectionContract.IsValidDefinition(definition.RendererKey, definition.DataSourceKey))
+                    continue;
+
                 var isEnabled = reader.GetBoolean("is_enabled");
                 if (!isEnabled)
                 {
@@ -314,6 +327,7 @@ public sealed class PublicRenderConfigService(
         return drafts.Values
             .Where(s => s.IsEnabled)
             .OrderBy(s => s.SortOrder)
+            .ThenBy(s => s.Id ?? int.MaxValue)
             .ThenBy(s => s.SectionCode)
             .Select(s =>
             {
@@ -350,7 +364,7 @@ public sealed class PublicRenderConfigService(
             "agenda" => section.Config,
             "layanan" => section.Config,
             "custom" => section.Config,
-            _ => section.Config
+            _ => null
         };
     }
 
@@ -383,10 +397,10 @@ public sealed class PublicRenderConfigService(
                 HeroType = GetNullableString(reader, "hero_type") ?? "image",
                 Title = GetNullableString(reader, "title"),
                 Subtitle = GetNullableString(reader, "subtitle"),
-                BackgroundImage = GetNullableString(reader, "background_image"),
+                BackgroundImage = PublicLinkSafety.NormalizeMediaUrl(GetNullableString(reader, "background_image")),
                 OverlayOpacity = reader.GetDecimal("overlay_opacity"),
                 Height = GetNullableString(reader, "height") ?? "500px",
-                VideoUrl = GetNullableString(reader, "video_url"),
+                VideoUrl = PublicLinkSafety.NormalizeMediaUrl(GetNullableString(reader, "video_url")),
                 IsActive = reader.GetBoolean("is_active")
             };
         }
@@ -407,15 +421,19 @@ public sealed class PublicRenderConfigService(
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
+                var imageUrl = PublicLinkSafety.NormalizeMediaUrl(GetNullableString(reader, "image_url"));
+                if (imageUrl is null)
+                    continue;
+
                 hero.Slides.Add(new PublicHeroSlideDto
                 {
                     Id = reader.GetInt32("id"),
                     HeroSettingId = reader.GetInt32("hero_setting_id"),
-                    ImageUrl = GetNullableString(reader, "image_url") ?? string.Empty,
+                    ImageUrl = imageUrl,
                     Title = GetNullableString(reader, "title"),
                     Subtitle = GetNullableString(reader, "subtitle"),
                     ButtonText = GetNullableString(reader, "button_text"),
-                    ButtonUrl = GetNullableString(reader, "button_url"),
+                    ButtonUrl = PublicLinkSafety.NormalizeHref(GetNullableString(reader, "button_url")),
                     ButtonTarget = GetNullableString(reader, "button_target") ?? "_self",
                     TextAlign = GetNullableString(reader, "text_align") ?? "middle-center",
                     SortOrder = reader.GetInt32("sort_order"),
@@ -535,39 +553,14 @@ public sealed class PublicRenderConfigService(
         return items;
     }
 
-    private static async Task<PublicContactDto> GetContactAsync(
+    private static Task<PublicContactDto> GetContactAsync(
         MySqlConnection connection,
         PublicTenantDto tenant,
         CancellationToken ct)
     {
-        await using var cmd = connection.CreateCommand();
-        cmd.CommandText = """
-            SELECT email, no_telepon, whatsapp, alamat, facebook_url,
-                   instagram_url, twitter_url, youtube_url, tiktok_url
-            FROM settings
-            WHERE id = 1
-            LIMIT 1
-            """;
-
-        await using var reader = await cmd.ExecuteReaderAsync(ct);
-        if (!await reader.ReadAsync(ct))
-        {
-            return new PublicContactDto { Tenant = tenant };
-        }
-
-        return new PublicContactDto
-        {
-            Tenant = tenant,
-            Email = GetNullableString(reader, "email"),
-            NoTelepon = GetNullableString(reader, "no_telepon"),
-            Whatsapp = GetNullableString(reader, "whatsapp"),
-            Alamat = GetNullableString(reader, "alamat"),
-            FacebookUrl = GetNullableString(reader, "facebook_url"),
-            InstagramUrl = GetNullableString(reader, "instagram_url"),
-            TwitterUrl = GetNullableString(reader, "twitter_url"),
-            YoutubeUrl = GetNullableString(reader, "youtube_url"),
-            TiktokUrl = GetNullableString(reader, "tiktok_url")
-        };
+        _ = connection;
+        _ = ct;
+        return Task.FromResult(new PublicContactDto { Tenant = tenant });
     }
 
     private static async Task<object?> GetPagesAsync(
@@ -650,8 +643,8 @@ public sealed class PublicRenderConfigService(
         {
             SectionCode = sectionCode,
             DisplayName = GetNullableString(reader, "display_name"),
-            RendererKey = GetNullableString(reader, "renderer_key") ?? "default_section",
-            DataSourceKey = GetNullableString(reader, "data_source_key") ?? "custom",
+            RendererKey = GetNullableString(reader, "renderer_key") ?? string.Empty,
+            DataSourceKey = GetNullableString(reader, "data_source_key") ?? string.Empty,
             DefaultLimit = GetNullableInt(reader, "default_limit"),
             ConfigSchema = ReadJson(reader, "config_schema")
         };
@@ -664,13 +657,13 @@ public sealed class PublicRenderConfigService(
 
         foreach (var item in flatItems)
         {
-            if (item.ParentId.HasValue && map.TryGetValue(item.ParentId.Value, out var parent))
-            {
-                parent.Children.Add(item);
-            }
-            else
+            if (item.ParentId is null)
             {
                 roots.Add(item);
+            }
+            else if (map.TryGetValue(item.ParentId.Value, out var parent))
+            {
+                parent.Children.Add(item);
             }
         }
 
@@ -687,16 +680,15 @@ public sealed class PublicRenderConfigService(
         }
     }
 
-    private static string ResolveMenuUrl(string? rawUrl, string? pageSlug)
+    private static string? ResolveMenuUrl(string? rawUrl, string? pageSlug)
     {
         if (!string.IsNullOrWhiteSpace(pageSlug))
             return $"/halaman/{pageSlug}";
 
-        if (string.IsNullOrWhiteSpace(rawUrl))
-            return "#";
-
-        return rawUrl.Trim();
+        return PublicLinkSafety.NormalizeHref(rawUrl);
     }
+
+    private static string NormalizeSectionCode(string value) => value.Trim();
 
     private static int? ResolveLimit(JsonElement? config, int? defaultLimit)
     {
@@ -791,8 +783,8 @@ public sealed class PublicRenderConfigService(
     {
         public string SectionCode { get; set; } = string.Empty;
         public string? DisplayName { get; set; }
-        public string RendererKey { get; set; } = "default_section";
-        public string DataSourceKey { get; set; } = "custom";
+        public string RendererKey { get; set; } = string.Empty;
+        public string DataSourceKey { get; set; } = string.Empty;
         public int? DefaultLimit { get; set; }
         public JsonElement? ConfigSchema { get; set; }
     }

@@ -90,7 +90,8 @@ public static class SkpdHeroSettingsEndpoints
 
         // ─── Public (tenant-facing, no auth) ────────────────────────
 
-        // GET hero settings + slides by skpd_id (untuk tampilan tenant publik)
+        // Deprecated compatibility endpoint. Canonical public hero data is
+        // GET /api/v1/public/render-config?host={exact-host}.
         app.MapGet("/api/v1/skpd-hero-settings/public", async (
             string host,
             ITenantResolver tenantResolver,
@@ -101,8 +102,8 @@ public static class SkpdHeroSettingsEndpoints
             if (!skpdId.HasValue)
                 return Results.NotFound();
 
-            var settings = await service.GetBySkpdIdAsync(skpdId.Value, ct);
-            if (settings is null || !settings.IsActive)
+            var settings = await service.GetPublicBySkpdIdAsync(skpdId.Value, ct);
+            if (settings is null)
                 return Results.NotFound();
 
             return Results.Ok(settings);
