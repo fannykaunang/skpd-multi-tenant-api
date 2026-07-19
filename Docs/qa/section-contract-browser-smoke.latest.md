@@ -1,6 +1,6 @@
 ﻿# Section Contract Browser Smoke
 
-Generated at: 2026-07-19 20.20.38 +09:00
+Generated at: 2026-07-20 01.12.48 +09:00
 Driver: Chrome CDP headless
 Note: QA permission profiles use same-origin browser auth before visual assertions.
 Frontend: `http://localhost:3005`
