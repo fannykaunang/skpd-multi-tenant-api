@@ -54,6 +54,12 @@ var configuredSmtp = builder.Configuration.GetSection(SmtpOptions.SectionName).G
 if (isProduction && configuredSmtp.DisableSend)
     throw new InvalidOperationException("Smtp:DisableSend hanya boleh dipakai pada environment non-production.");
 
+var configuredMedia = builder.Configuration.GetSection(MediaOptions.SectionName).Get<MediaOptions>() ?? new MediaOptions();
+configuredMedia.PublicOrigin = builder.Configuration[$"{MediaOptions.SectionName}:PublicOrigin"]
+                               ?? builder.Configuration["MEDIA_ORIGIN"]
+                               ?? configuredMedia.PublicOrigin;
+configuredMedia.NormalizeAndValidate(builder.Environment);
+
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
     options.ForwardedHeaders = ForwardedHeaders.XForwardedFor
@@ -96,6 +102,16 @@ builder.Services.Configure<OtpOptions>(options =>
     options.ExpiryMinutes = configuredOtp.ExpiryMinutes;
     options.MaxAttempts = configuredOtp.MaxAttempts;
     options.HashKey = configuredOtp.HashKey;
+});
+builder.Services.Configure<MediaOptions>(options =>
+{
+    options.PublicOrigin = configuredMedia.PublicOrigin;
+    options.StorageRoot = configuredMedia.StorageRoot;
+    options.MaxImageBytes = configuredMedia.MaxImageBytes;
+    options.MaxPdfBytes = configuredMedia.MaxPdfBytes;
+    options.LegacyAllowedHosts = configuredMedia.LegacyAllowedHosts;
+    options.AllowLegacyExternalRead = configuredMedia.AllowLegacyExternalRead;
+    options.AllowExternalWrite = configuredMedia.AllowExternalWrite;
 });
 builder.Services.AddSingleton(TimeProvider.System);
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>()
@@ -415,6 +431,9 @@ builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IMediaService, MediaService>();
+builder.Services.AddScoped<IMediaUrlPolicy, MediaUrlPolicy>();
+builder.Services.AddScoped<IMediaUploadService, MediaUploadService>();
+builder.Services.AddScoped<IMediaReferenceService, MediaReferenceService>();
 builder.Services.AddScoped<IMenuService, MenuService>();
 builder.Services.AddScoped<ISkpdHeroSettingsService, SkpdHeroSettingsService>();
 builder.Services.AddScoped<ISkpdSectionsService, SkpdSectionsService>();
@@ -454,7 +473,19 @@ app.UseSwagger();
 app.UseSwaggerUI();
 
 app.UseCors("AllowFrontend");
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        if (context.Context.Request.Path.StartsWithSegments("/uploads"))
+        {
+            context.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            context.Context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            if (context.Context.Response.ContentType?.StartsWith("application/pdf", StringComparison.OrdinalIgnoreCase) == true)
+                context.Context.Response.Headers.ContentDisposition = "attachment";
+        }
+    }
+});
 
 app.UseMiddleware<AuthResponseSecurityMiddleware>();
 app.UseAuthentication();

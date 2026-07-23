@@ -135,7 +135,7 @@ public sealed class Phase4BPublicContractTests(SecurityDatabaseFixture fixture)
     [Fact]
     public async Task PublicHero_FiltersInactiveSlidesSortsAndRejectsUnsafeButtonUrls()
     {
-        var service = new SkpdHeroSettingsService(fixture.Factory);
+        var service = new SkpdHeroSettingsService(fixture.Factory, fixture.MediaUrlPolicy);
         int heroId = 0;
 
         await using var connection = await fixture.Factory.CreateOpenConnectionAsync();
@@ -238,7 +238,7 @@ public sealed class Phase4BPublicContractTests(SecurityDatabaseFixture fixture)
             fixture.Factory,
             Options.Create(new TenantResolutionOptions()),
             new TestHostEnvironment(Environments.Production));
-        return new PublicRenderConfigService(fixture.Factory, cache, resolver);
+        return new PublicRenderConfigService(fixture.Factory, cache, resolver, fixture.MediaUrlPolicy);
     }
 
     private static IEnumerable<MenuItemNode> Flatten(IEnumerable<MenuItemNode> items)

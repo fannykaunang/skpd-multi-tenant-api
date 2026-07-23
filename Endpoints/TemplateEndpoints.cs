@@ -47,6 +47,8 @@ public static class TemplateEndpoints
             }
             catch (Exception ex)
             {
+                if (ex is MediaValidationException mediaEx)
+                    return Results.BadRequest(new { status = "error", code = mediaEx.Code, message = mediaEx.Message });
                 return Results.BadRequest(new { message = ex.Message });
             }
         });
@@ -80,6 +82,8 @@ public static class TemplateEndpoints
             }
             catch (Exception ex)
             {
+                if (ex is MediaValidationException mediaEx)
+                    return Results.BadRequest(new { status = "error", code = mediaEx.Code, message = mediaEx.Message });
                 return Results.BadRequest(new { message = ex.Message });
             }
         });

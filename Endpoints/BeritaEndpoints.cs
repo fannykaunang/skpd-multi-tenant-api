@@ -314,6 +314,10 @@ public static class BeritaEndpoints
             {
                 return Results.BadRequest(new { error = "Validation Error", message = ex.Message });
             }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
         })
         .RequireAuthorization("CanCreateBerita");
 
@@ -447,6 +451,10 @@ public static class BeritaEndpoints
             catch (InvalidOperationException ex)
             {
                 return Results.BadRequest(new { error = "Validation Error", message = ex.Message });
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
             }
         })
         .RequireAuthorization();

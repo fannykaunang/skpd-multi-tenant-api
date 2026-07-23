@@ -60,7 +60,7 @@ public sealed class Phase4B2PublicBeritaTests(SecurityDatabaseFixture fixture)
     [Fact]
     public async Task PublicBeritaPaged_ReturnsMetadataLightweightDtoAndStableTenantScopedOrder()
     {
-        var service = new BeritaService(fixture.Factory);
+        var service = new BeritaService(fixture.Factory, fixture.MediaUrlPolicy);
         var suffix = Guid.NewGuid().ToString("N")[..8];
         var categorySlug = $"qa-news-{suffix}";
         var beritaIds = new List<long>();
@@ -161,7 +161,7 @@ public sealed class Phase4B2PublicBeritaTests(SecurityDatabaseFixture fixture)
     [Fact]
     public async Task LegacyPublicBeritaArray_RemainsPublishedTenantScopedAndDetailRemainsFull()
     {
-        var service = new BeritaService(fixture.Factory);
+        var service = new BeritaService(fixture.Factory, fixture.MediaUrlPolicy);
 
         var legacyItems = await service.GetPublishedAsync(fixture.TenantAId, null, 1, 20);
         var detail = await service.GetPublishedBySlugAsync(fixture.PublishedSlug, fixture.TenantAId);
@@ -229,7 +229,7 @@ public sealed class Phase4B2PublicBeritaTests(SecurityDatabaseFixture fixture)
             fixture.Factory,
             Options.Create(new TenantResolutionOptions()),
             new TestHostEnvironment(Environments.Production));
-        return new PublicRenderConfigService(fixture.Factory, cache, resolver);
+        return new PublicRenderConfigService(fixture.Factory, cache, resolver, fixture.MediaUrlPolicy);
     }
 
     private static async Task<int> InsertCategoryAsync(MySqlConnection connection, int skpdId, string slug)

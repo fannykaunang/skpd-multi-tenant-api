@@ -14,9 +14,14 @@ public static class SettingHeroSlideEndpoints
             .WithTags("Setting Hero Slides")
             .RequireRateLimiting("PublicPolicy");
 
-        publicGroup.MapGet("/", async (ISettingHeroSlideService service, CancellationToken ct) =>
+        publicGroup.MapGet("/", async (
+            ISettingHeroSlideService service,
+            IMediaUrlPolicy mediaUrlPolicy,
+            CancellationToken ct) =>
         {
             var slides = await service.GetAllAsync(ct);
+            foreach (var slide in slides)
+                slide.ImageUrl = mediaUrlPolicy.ResolvePublicMediaUrl(slide.ImageUrl) ?? string.Empty;
             return Results.Ok(new { status = "success", data = slides });
         });
 
@@ -44,7 +49,15 @@ public static class SettingHeroSlideEndpoints
 
             request.TextAlign = request.TextAlign.Trim().ToLowerInvariant();
 
-            var slide = await service.CreateAsync(request, ct);
+            SettingHeroSlide slide;
+            try
+            {
+                slide = await service.CreateAsync(request, ct);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "CREATE_SETTING_HERO_SLIDE", "setting.hero_slide.create",
@@ -82,7 +95,15 @@ public static class SettingHeroSlideEndpoints
             var old = await service.GetByIdAsync(id, ct);
             if (old is null) return Results.NotFound();
 
-            var updated = await service.UpdateAsync(id, request, ct);
+            SettingHeroSlide? updated;
+            try
+            {
+                updated = await service.UpdateAsync(id, request, ct);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_SETTING_HERO_SLIDE", "setting.hero_slide.update",
