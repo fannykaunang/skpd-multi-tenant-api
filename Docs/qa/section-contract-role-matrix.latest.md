@@ -1,6 +1,6 @@
 ﻿# Section Contract Role QA Matrix
 
-Generated at: 2026-07-20 02.28.42 +09:00
+Generated at: 2026-07-26 16.36.58 +09:00
 API base: `http://localhost:5102/api/v1`
 SKPD ID: `1`
 Template ID: `1`

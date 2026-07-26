@@ -37,6 +37,8 @@ public sealed class PublicRenderThemeDto
     public string? FooterStyle { get; set; }
     public string? HeroLayout { get; set; }
     public string? CustomCss { get; set; }
+    public int CustomCssVersion { get; set; }
+    public string? CustomCssHash { get; set; }
 }
 
 public sealed class PublicMenuItemDto

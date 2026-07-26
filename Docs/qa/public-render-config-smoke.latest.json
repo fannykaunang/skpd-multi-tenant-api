@@ -1,5 +1,5 @@
 ﻿{
-  "GeneratedAt": "2026-07-20T02:30:48.5324652+09:00",
+  "GeneratedAt": "2026-07-26T16:40:36.5859451+09:00",
   "ApiBaseUrl": "http://localhost:5102/api/v1",
   "FrontendBaseUrl": "http://localhost:3005",
   "PublicHost": "qa-render-contract.merauke.go.id",
@@ -312,8 +312,8 @@
     "FinalPath": "/",
     "FinalHostname": "qa-render-contract.merauke.go.id",
     "NewsNavigationPath": "/berita",
-    "CanonicalUrl": "http://qa-render-contract.merauke.go.id:3005/",
-    "OpenGraphUrl": "http://qa-render-contract.merauke.go.id:3005",
+    "CanonicalUrl": "https://qa-render-contract.merauke.go.id/",
+    "OpenGraphUrl": "https://qa-render-contract.merauke.go.id",
     "InternalPrefixLeaked": false,
     "ScreenshotPath": "E:\\Web\\skpd-multi-tenant\\skpd-multi-tenant-api\\Docs\\qa\\screenshots\\public-render-config-qa-render-contract.png",
     "InitialSlideHeadingVisible": true,

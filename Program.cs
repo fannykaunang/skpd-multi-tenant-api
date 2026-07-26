@@ -389,6 +389,12 @@ builder.Services.AddAuthorization(options =>
                 c.Value == "manage_templates" ||
                 c.Value == "manage_all")));
 
+    options.AddPolicy("CanManageCustomCss", policy =>
+        policy.RequireAssertion(ctx =>
+            ctx.User.FindAll("permission").Any(c =>
+                c.Value == "manage_custom_css" ||
+                c.Value == "manage_all")));
+
     options.AddPolicy("CanViewSectionDefinitions", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.FindAll("permission").Any(c =>
@@ -438,6 +444,8 @@ builder.Services.AddScoped<IMenuService, MenuService>();
 builder.Services.AddScoped<ISkpdHeroSettingsService, SkpdHeroSettingsService>();
 builder.Services.AddScoped<ISkpdSectionsService, SkpdSectionsService>();
 builder.Services.AddScoped<ISkpdTemplatesService, SkpdTemplatesService>();
+builder.Services.AddSingleton<ICustomCssValidationService, CustomCssValidationService>();
+builder.Services.AddScoped<ICustomCssService, CustomCssService>();
 builder.Services.AddScoped<ISkpdWidgetService, SkpdWidgetService>();
 builder.Services.AddScoped<ITemplateService, TemplateService>();
 builder.Services.AddScoped<ITemplateSectionService, TemplateSectionService>();

@@ -1,6 +1,6 @@
 ﻿# Section Contract Browser Smoke
 
-Generated at: 2026-07-20 02.30.10 +09:00
+Generated at: 2026-07-26 16.39.36 +09:00
 Driver: Chrome CDP headless
 Note: QA permission profiles use same-origin browser auth before visual assertions.
 Frontend: `http://localhost:3005`
@@ -31,7 +31,7 @@ User ID: `7`
 SKPD ID: `1`
 Roles: -
 Permissions: `manage_skpd_sections`
-Browser auth: PASS csrf=200 login=200 verifyOtp=200 authMe=200 reason=-
+Browser auth: PASS csrf=200 verifyOtp=200 authMe=200 reason=-
 Cookie metadata:
 ```text
 skpd-access; domain=localhost; path=/; secure=False; httpOnly=True; sameSite=Lax; expiry=True
@@ -59,7 +59,7 @@ User ID: `8`
 SKPD ID: `1`
 Roles: -
 Permissions: `manage_templates`
-Browser auth: PASS csrf=200 login=200 verifyOtp=200 authMe=200 reason=-
+Browser auth: PASS csrf=200 verifyOtp=200 authMe=200 reason=-
 Cookie metadata:
 ```text
 skpd-access; domain=localhost; path=/; secure=False; httpOnly=True; sameSite=Lax; expiry=True
@@ -87,7 +87,7 @@ User ID: `9`
 SKPD ID: `1`
 Roles: -
 Permissions: `manage_skpd_hero_settings`
-Browser auth: PASS csrf=200 login=200 verifyOtp=200 authMe=200 reason=-
+Browser auth: PASS csrf=200 verifyOtp=200 authMe=200 reason=-
 Cookie metadata:
 ```text
 skpd-access; domain=localhost; path=/; secure=False; httpOnly=True; sameSite=Lax; expiry=True

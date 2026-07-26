@@ -102,7 +102,9 @@ public sealed class PublicRenderConfigService(
                    st.header_style,
                    st.footer_style,
                    st.hero_layout,
-                   st.custom_css
+                   st.custom_css,
+                   st.custom_css_hash,
+                   st.custom_css_version
             FROM skpd_templates st
             LEFT JOIN templates t ON t.id = st.template_id AND t.is_active = 1
             WHERE st.skpd_id = @skpdId
@@ -134,8 +136,21 @@ public sealed class PublicRenderConfigService(
             HeaderStyle = GetNullableString(reader, "header_style") ?? "default",
             FooterStyle = GetNullableString(reader, "footer_style") ?? "default",
             HeroLayout = GetNullableString(reader, "hero_layout") ?? tenant.LayoutType,
-            CustomCss = GetNullableString(reader, "custom_css")
+            CustomCss = ResolveCompiledCustomCss(reader),
+            CustomCssHash = GetNullableString(reader, "custom_css_hash"),
+            CustomCssVersion = reader.GetInt32("custom_css_version")
         };
+    }
+
+    private static string? ResolveCompiledCustomCss(MySqlDataReader reader)
+    {
+        var css = GetNullableString(reader, "custom_css");
+        var hash = GetNullableString(reader, "custom_css_hash");
+        var version = reader.GetInt32(reader.GetOrdinal("custom_css_version"));
+        if (string.IsNullOrWhiteSpace(css)) return null;
+        if (version <= 0 || hash is null || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) return null;
+        var actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(css))).ToLowerInvariant();
+        return string.Equals(actual, hash, StringComparison.Ordinal) ? css : null;
     }
 
     private static async Task<List<PublicMenuItemDto>> GetNavigationAsync(
