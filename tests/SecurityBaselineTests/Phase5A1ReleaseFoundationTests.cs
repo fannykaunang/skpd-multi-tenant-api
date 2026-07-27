@@ -160,7 +160,7 @@ public sealed class Phase5A1ReleaseFoundationTests
     }
 
     [Fact]
-    public void MigrationBundle_HasExpectedTrackedChecksums()
+    public void MigrationBundle_HasExpectedTrackedGitBlobChecksums()
     {
         var expected = new Dictionary<string, string>(StringComparer.Ordinal)
         {
@@ -173,8 +173,39 @@ public sealed class Phase5A1ReleaseFoundationTests
 
         foreach (var (fileName, checksum) in expected)
         {
-            var bytes = File.ReadAllBytes(Path.Combine(root, "Docs", "sql", fileName));
+            var bytes = ReadGitBlob(root, $"Docs/sql/{fileName}");
             Assert.Equal(checksum, Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(bytes)).ToLowerInvariant());
+        }
+    }
+
+    [Fact]
+    public void RepositoryAttributes_PinMigrationAndLockFilesToLf()
+    {
+        var root = FindRepositoryRoot();
+        var attributes = File.ReadAllText(Path.Combine(root, ".gitattributes"));
+        Assert.Contains("* text=auto eol=lf", attributes, StringComparison.Ordinal);
+        Assert.Contains("*.sql text eol=lf", attributes, StringComparison.Ordinal);
+        Assert.Contains("*.json text eol=lf", attributes, StringComparison.Ordinal);
+        Assert.Contains("packages.lock.json text eol=lf", attributes, StringComparison.Ordinal);
+
+        var criticalFiles = new[]
+        {
+            "packages.lock.json",
+            "tests/SecurityBaselineTests/packages.lock.json",
+            "tools/CustomCssLegacyImport/packages.lock.json",
+            "tools/CustomCssPilotQa/packages.lock.json",
+            "tools/SectionContractRoleQa/packages.lock.json",
+            "tools/SqlMigrationRunner/packages.lock.json",
+            "Docs/sql/001_schema_contract_alignment.sql",
+            "Docs/sql/002_phase_1_5_otp_security.sql",
+            "Docs/sql/003_phase_4c2b_custom_css.rollback.sql",
+            "Docs/sql/003_phase_4c2b_custom_css.sql"
+        };
+        foreach (var path in criticalFiles)
+        {
+            var result = RunGit(root, "check-attr", "text", "eol", "--", path);
+            Assert.Contains(": text: set", result, StringComparison.Ordinal);
+            Assert.Contains(": eol: lf", result, StringComparison.Ordinal);
         }
     }
 
@@ -219,6 +250,51 @@ public sealed class Phase5A1ReleaseFoundationTests
         while (directory is not null && !File.Exists(Path.Combine(directory.FullName, "skpd-multi-tenant-api.csproj")))
             directory = directory.Parent;
         return directory?.FullName ?? throw new InvalidOperationException("API repository root tidak ditemukan.");
+    }
+
+    private static byte[] ReadGitBlob(string root, string path)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo("git")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        foreach (var argument in new[] { "-C", root, "cat-file", "blob", $"HEAD:{path}" })
+            startInfo.ArgumentList.Add(argument);
+        using var process = System.Diagnostics.Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Git process gagal dimulai.");
+        using var output = new MemoryStream();
+        process.StandardOutput.BaseStream.CopyTo(output);
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"Git blob gagal dibaca: {error}");
+        return output.ToArray();
+    }
+
+    private static string RunGit(string root, params string[] arguments)
+    {
+        var startInfo = new System.Diagnostics.ProcessStartInfo("git")
+        {
+            UseShellExecute = false,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            CreateNoWindow = true
+        };
+        startInfo.ArgumentList.Add("-C");
+        startInfo.ArgumentList.Add(root);
+        foreach (var argument in arguments)
+            startInfo.ArgumentList.Add(argument);
+        using var process = System.Diagnostics.Process.Start(startInfo)
+            ?? throw new InvalidOperationException("Git process gagal dimulai.");
+        var output = process.StandardOutput.ReadToEnd();
+        var error = process.StandardError.ReadToEnd();
+        process.WaitForExit();
+        if (process.ExitCode != 0)
+            throw new InvalidOperationException($"Git command gagal: {error}");
+        return output;
     }
 
     private sealed class StubReadinessProbe : IDatabaseReadinessProbe

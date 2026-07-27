@@ -7,14 +7,23 @@ param(
     [ValidatePattern('^[a-f0-9]{40}$')]
     [string]$ExpectedBackendCommit,
 
-    [string]$FrontendRoot = (Join-Path $PSScriptRoot '..\..\skpd-multi-tenant-web'),
+    [string]$ExpectedFrontendBranch = 'fix/phase-5a1-r2-release-integrity',
+
+    [string]$ExpectedBackendBranch = 'fix/phase-5a1-r2-release-integrity',
+
+    [string]$FrontendRoot,
     [string]$ReportPath = (Join-Path $env:TEMP 'skpd-phase5a1-acceptance.latest.json'),
     [string]$QaOutputRoot = (Join-Path $env:TEMP 'skpd-phase5a1-qa-output')
 )
 
 $ErrorActionPreference = 'Stop'
 $apiRoot = (Resolve-Path (Join-Path $PSScriptRoot '..')).Path
-$FrontendRoot = (Resolve-Path $FrontendRoot).Path
+$FrontendRoot = if ([string]::IsNullOrWhiteSpace($FrontendRoot)) {
+    (Resolve-Path (Join-Path $PSScriptRoot '..\..\skpd-multi-tenant-web')).Path
+}
+else {
+    (Resolve-Path $FrontendRoot).Path
+}
 $stages = [System.Collections.Generic.List[object]]::new()
 $apiProcess = $null
 $webProcess = $null
@@ -110,10 +119,10 @@ try {
         $backendHead = (& git -C $apiRoot rev-parse HEAD).Trim()
         if ($frontendHead -ne $ExpectedFrontendCommit) { throw 'frontend source commit mismatch' }
         if ($backendHead -ne $ExpectedBackendCommit) { throw 'backend source commit mismatch' }
-        if ((& git -C $FrontendRoot branch --show-current).Trim() -ne 'feat/phase-5a1-release-foundation') {
+        if ((& git -C $FrontendRoot branch --show-current).Trim() -ne $ExpectedFrontendBranch) {
             throw 'frontend branch mismatch'
         }
-        if ((& git -C $apiRoot branch --show-current).Trim() -ne 'feat/phase-5a1-release-foundation') {
+        if ((& git -C $apiRoot branch --show-current).Trim() -ne $ExpectedBackendBranch) {
             throw 'backend branch mismatch'
         }
     }
@@ -150,6 +159,7 @@ try {
             Invoke-CommandChecked 'npm.cmd' @('test') $FrontendRoot
             Invoke-CommandChecked 'npm.cmd' @('run', 'build') $FrontendRoot
             Invoke-CommandChecked 'npm.cmd' @('audit', '--audit-level=high') $FrontendRoot
+            Invoke-CommandChecked 'npm.cmd' @('audit', '--omit=dev', '--audit-level=high') $FrontendRoot
 
             $projects = @(
                 'skpd-multi-tenant-api.csproj',
