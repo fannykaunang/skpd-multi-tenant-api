@@ -3,6 +3,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using MySqlConnector;
+using skpd_multi_tenant_api.Services;
 
 var options = QaOptions.Parse(args);
 var envValues = LoadEnvFile(options.EnvFile);
@@ -12,6 +13,18 @@ var connectionString = Environment.GetEnvironmentVariable("ConnectionStrings__My
 var otpHashKey = Environment.GetEnvironmentVariable("Otp__HashKey")
     ?? GetEnvValue(envValues, "Otp__HashKey")
     ?? throw new InvalidOperationException("Otp__HashKey tidak ditemukan.");
+var qaAuthorization = QaDatabaseMutationGuard.Authorize(
+    Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+        ?? GetEnvValue(envValues, "ASPNETCORE_ENVIRONMENT")
+        ?? "Development",
+    connectionString,
+    Environment.GetEnvironmentVariable("ALLOW_QA_DATABASE_MUTATION")
+        ?? GetEnvValue(envValues, "ALLOW_QA_DATABASE_MUTATION"),
+    Environment.GetEnvironmentVariable("QA_DATABASE_ALLOWED_HOSTS")
+        ?? GetEnvValue(envValues, "QA_DATABASE_ALLOWED_HOSTS"),
+    Environment.GetEnvironmentVariable("QA_DATABASE_ALLOWED_NAMES")
+        ?? GetEnvValue(envValues, "QA_DATABASE_ALLOWED_NAMES"));
+Console.WriteLine($"QA database guard: allowed label={qaAuthorization.SafeDatabaseLabel}");
 
 var roleCases = new[]
 {
@@ -103,7 +116,13 @@ if (shouldRunRoleQa)
 {
     foreach (var account in seededAccounts)
     {
-        results.Add(await RunRoleCaseAsync(connection, account, options.ApiBaseUrl, templateId!.Value, otpHashKey));
+        results.Add(await RunRoleCaseAsync(
+            connection,
+            account,
+            options.ApiBaseUrl,
+            options.FrontendBaseUrl,
+            templateId!.Value,
+            otpHashKey));
     }
 
     var report = BuildReport(results, options.ApiBaseUrl, skpdId!.Value, templateId!.Value);
@@ -210,6 +229,7 @@ static async Task<RoleQaResult> RunRoleCaseAsync(
     MySqlConnection connection,
     SeededAccount account,
     string apiBaseUrl,
+    string frontendBaseUrl,
     int templateId,
     string otpHashKey)
 {
@@ -228,7 +248,7 @@ static async Task<RoleQaResult> RunRoleCaseAsync(
         "auth/verify-otp",
         JsonBody(new { usernameOrEmail = account.Email, code = otp }));
     await EnsureSuccessAsync(verifyResponse, "auth/verify-otp");
-    await ConfigureBrowserCsrfAsync(client);
+    await ConfigureBrowserCsrfAsync(client, frontendBaseUrl);
 
     var permissionsAfterLogin = await GetMePermissionsAsync(client);
 
@@ -305,7 +325,7 @@ static async Task<IReadOnlyList<string>> GetMePermissionsAsync(HttpClient client
         .ToArray();
 }
 
-static async Task ConfigureBrowserCsrfAsync(HttpClient client)
+static async Task ConfigureBrowserCsrfAsync(HttpClient client, string frontendBaseUrl)
 {
     using var response = await client.GetAsync("auth/csrf");
     await EnsureSuccessAsync(response, "auth/csrf");
@@ -315,8 +335,20 @@ static async Task ConfigureBrowserCsrfAsync(HttpClient client)
         ?? throw new InvalidOperationException("Token CSRF QA tidak tersedia.");
     client.DefaultRequestHeaders.Remove("Origin");
     client.DefaultRequestHeaders.Remove("X-CSRF-TOKEN");
-    client.DefaultRequestHeaders.Add("Origin", "http://localhost:3005");
+    client.DefaultRequestHeaders.Add("Origin", ResolveHttpOrigin(frontendBaseUrl));
     client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", token);
+}
+
+static string ResolveHttpOrigin(string value)
+{
+    if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+        || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+        || !string.IsNullOrEmpty(uri.UserInfo))
+    {
+        throw new InvalidOperationException("--frontend-base harus berupa absolute HTTP(S) URL.");
+    }
+
+    return uri.GetLeftPart(UriPartial.Authority);
 }
 
 static async Task EnsureSuccessAsync(HttpResponseMessage response, string label)

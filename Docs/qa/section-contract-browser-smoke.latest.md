@@ -1,10 +1,10 @@
 ﻿# Section Contract Browser Smoke
 
-Generated at: 2026-07-26 16.39.36 +09:00
+Generated at: 2026-07-27 09.22.59 +09:00
 Driver: Chrome CDP headless
 Note: QA permission profiles use same-origin browser auth before visual assertions.
 Frontend: `http://localhost:3005`
-API: `http://localhost:5102/api/v1`
+API: `http://127.0.0.1:5102/api/v1`
 QA same-origin rewrite preflight: PASS frontend=200 csrf=200 publicApi=401 reason=-
 Admin root: `/admin` -> `/admin/dashboard` (PASS)
 Anonymous protected route: `/admin/berita` -> `/auth/login?returnUrl=%2Fadmin%2Fberita` (PASS)

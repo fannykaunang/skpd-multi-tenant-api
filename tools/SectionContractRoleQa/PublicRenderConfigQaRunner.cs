@@ -194,6 +194,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 CacheInvalidatedHeroMarker,
                 "QA render-config parent cache invalidation",
@@ -877,6 +878,7 @@ internal static class PublicRenderConfigQaRunner
         MySqlConnection connection,
         PublicRenderSeedInfo seed,
         string apiBaseUrl,
+        string frontendBaseUrl,
         string otpHashKey,
         string title,
         string subtitle,
@@ -909,7 +911,7 @@ internal static class PublicRenderConfigQaRunner
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
             var csrfToken = document.RootElement.GetProperty("token").GetString()
                 ?? throw new InvalidOperationException("Token CSRF public render-config QA tidak tersedia.");
-            client.DefaultRequestHeaders.Add("Origin", "http://localhost:3005");
+            client.DefaultRequestHeaders.Add("Origin", ResolveHttpOrigin(frontendBaseUrl));
             client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrfToken);
         }
 
@@ -933,6 +935,7 @@ internal static class PublicRenderConfigQaRunner
         MySqlConnection connection,
         PublicRenderSeedInfo seed,
         string apiBaseUrl,
+        string frontendBaseUrl,
         string otpHashKey,
         string title,
         CancellationToken cancellationToken)
@@ -964,7 +967,7 @@ internal static class PublicRenderConfigQaRunner
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
             var csrfToken = document.RootElement.GetProperty("token").GetString()
                 ?? throw new InvalidOperationException("Token CSRF public render-config QA tidak tersedia.");
-            client.DefaultRequestHeaders.Add("Origin", "http://localhost:3005");
+            client.DefaultRequestHeaders.Add("Origin", ResolveHttpOrigin(frontendBaseUrl));
             client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrfToken);
         }
 
@@ -1000,6 +1003,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 HeroSlideMarker,
                 cancellationToken);
@@ -1010,6 +1014,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 HeroMarker,
                 "QA render-config public smoke",
@@ -1334,6 +1339,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 CacheInvalidatedHeroSlideMarker,
                 cancellationToken);
@@ -1341,7 +1347,9 @@ internal static class PublicRenderConfigQaRunner
                 checks,
                 "Hero slide mutation response",
                 "2xx",
-                slideMutation.IsSuccessStatusCode ? "2xx" : $"{slideMutation.StatusCode}");
+                slideMutation.IsSuccessStatusCode
+                    ? "2xx"
+                    : $"{slideMutation.StatusCode}:{GetSanitizedApiFailureReason(slideMutation.Body)}");
 
             AddCheck(
                 checks,
@@ -1621,7 +1629,13 @@ internal static class PublicRenderConfigQaRunner
         string label,
         CancellationToken cancellationToken)
     {
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = (request, _, _, errors) =>
+                request.RequestUri?.IsLoopback == true
+                || errors == System.Net.Security.SslPolicyErrors.None
+        };
         using var client = new HttpClient(handler);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{options.FrontendBaseUrl.TrimEnd('/')}{path}");
         request.Headers.Host = host;
@@ -2255,6 +2269,18 @@ internal static class PublicRenderConfigQaRunner
         return value.EndsWith("/", StringComparison.Ordinal) ? value : $"{value}/";
     }
 
+    private static string ResolveHttpOrigin(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            throw new InvalidOperationException("FrontendBaseUrl harus berupa absolute HTTP(S) URL.");
+        }
+
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+
     private static async Task<int> ExecuteNonQueryAsync(
         MySqlConnection connection,
         string sql,
@@ -2373,6 +2399,29 @@ internal static class PublicRenderConfigQaRunner
         var frontend = new Uri(frontendBaseUrl);
         var builder = new UriBuilder(frontend.Scheme, hostname, frontend.Port, path);
         return builder.Uri.AbsoluteUri;
+    }
+
+    private static string GetSanitizedApiFailureReason(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var value = root.TryGetProperty("code", out var code)
+                ? code.GetString()
+                : root.TryGetProperty("message", out var message)
+                    ? message.GetString()
+                    : null;
+            if (string.IsNullOrWhiteSpace(value)) return "request-rejected";
+            return new string(value
+                .Take(80)
+                .Select(character => char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '-')
+                .ToArray());
+        }
+        catch (JsonException)
+        {
+            return "request-rejected";
+        }
     }
 
     private static string EscapePipe(string value) => value.Replace("|", "\\|", StringComparison.Ordinal);

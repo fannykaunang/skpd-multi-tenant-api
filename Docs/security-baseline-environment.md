@@ -9,7 +9,7 @@ Do not use wildcard values for `AllowedHosts`, CORS origins, or trusted proxies.
 ASPNETCORE_ENVIRONMENT=Production
 AllowedHosts=merauke.go.id;api.merauke.go.id
 
-AppCors__AllowedOrigins__0=https://merauke.go.id
+Cors__AllowedOrigins__0=https://merauke.go.id
 
 ReverseProxy__KnownProxies__0=127.0.0.1
 # Or use the actual private proxy network instead of a single address:

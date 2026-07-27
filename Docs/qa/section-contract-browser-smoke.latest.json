@@ -1,7 +1,7 @@
 ﻿{
-  "GeneratedAt": "2026-07-26T16:39:36.9043004+09:00",
+  "GeneratedAt": "2026-07-27T09:22:59.8102274+09:00",
   "FrontendBaseUrl": "http://localhost:3005",
-  "ApiBaseUrl": "http://localhost:5102/api/v1",
+  "ApiBaseUrl": "http://127.0.0.1:5102/api/v1",
   "Driver": "Chrome CDP headless",
   "Note": "QA permission profiles use same-origin browser auth before visual assertions.",
   "QaRewritePreflight": {

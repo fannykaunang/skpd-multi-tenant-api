@@ -2,7 +2,6 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
-using DotNetEnv;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
@@ -11,9 +10,21 @@ using skpd_multi_tenant_api.Middleware;
 using skpd_multi_tenant_api.Options;
 using skpd_multi_tenant_api.Services;
 
-Env.Load(".env.local");
+var bootstrapEnvironmentName = DeploymentEnvironmentContract.ResolveProcessEnvironment();
+var localEnvironment = LocalEnvironmentBootstrap.Load(
+    bootstrapEnvironmentName,
+    ".env.local",
+    Environment.GetEnvironmentVariable("ALLOW_QA_LOCAL_ENV"));
 
 var builder = WebApplication.CreateBuilder(args);
+
+var deploymentSafety = DeploymentSafetyValidator.Validate(
+    builder.Environment.EnvironmentName,
+    builder.Configuration);
+var configuredOpenApi = builder.Configuration
+    .GetSection(OpenApiOptions.SectionName)
+    .Get<OpenApiOptions>() ?? new OpenApiOptions();
+var openApiEnabled = OpenApiPolicy.Resolve(builder.Environment.EnvironmentName, configuredOpenApi.Enabled);
 
 var isProduction = builder.Environment.IsProduction();
 var allowedHosts = builder.Configuration["AllowedHosts"];
@@ -416,10 +427,18 @@ builder.Services.AddAuthorization(options =>
 });
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+if (openApiEnabled)
+    builder.Services.AddSwaggerGen();
 builder.Services.AddMemoryCache();
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseReadinessHealthCheck>(
+        "database",
+        failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
+        tags: ["ready"],
+        timeout: TimeSpan.FromSeconds(3));
 
-builder.Services.AddScoped<IMySqlConnectionFactory, MySqlConnectionFactory>();
+builder.Services.AddSingleton<IMySqlConnectionFactory, MySqlConnectionFactory>();
+builder.Services.AddSingleton<IDatabaseReadinessProbe, MySqlDatabaseReadinessProbe>();
 builder.Services.AddScoped<ISkpdService, SkpdService>();
 builder.Services.AddScoped<IOtpService, OtpService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
@@ -460,6 +479,13 @@ builder.Services.AddScoped<ISectionDefinitionService, SectionDefinitionService>(
 
 var app = builder.Build();
 
+app.Logger.LogInformation(
+    "Configuration source category: {SourceCategory}. Deployment safety disabled flags: {DisabledFlags}.",
+    localEnvironment.SourceCategory,
+    string.Join(",", deploymentSafety.DisabledFlags));
+if (openApiEnabled && builder.Environment.IsStaging())
+    app.Logger.LogWarning("OpenAPI enabled on Staging; edge IP protection is required.");
+
 var refreshCompatibility = app.Services
     .GetRequiredService<Microsoft.Extensions.Options.IOptions<RefreshTokenCompatibilityOptions>>()
     .Value;
@@ -477,8 +503,11 @@ else
 }
 
 app.UseForwardedHeaders();
-app.UseSwagger();
-app.UseSwaggerUI();
+if (openApiEnabled)
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 
 app.UseCors("AllowFrontend");
 app.UseStaticFiles(new StaticFileOptions
@@ -508,6 +537,8 @@ app.MapGet("/", () => Results.Ok(new
     name = "Website Terintegrasi SKPD Kabupaten Merauke API",
     mode = "Multi-Tenancy + Dynamic Subdomain + API Gateway Ready"
 }));
+
+app.MapApplicationHealthEndpoints();
 
 app.MapAuthEndpoints();
 app.MapSkpdEndpoints();

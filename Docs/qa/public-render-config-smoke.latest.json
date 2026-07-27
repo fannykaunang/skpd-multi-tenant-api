@@ -1,6 +1,6 @@
 ﻿{
-  "GeneratedAt": "2026-07-26T16:40:36.5859451+09:00",
-  "ApiBaseUrl": "http://localhost:5102/api/v1",
+  "GeneratedAt": "2026-07-27T09:24:06.3709924+09:00",
+  "ApiBaseUrl": "http://127.0.0.1:5102/api/v1",
   "FrontendBaseUrl": "http://localhost:3005",
   "PublicHost": "qa-render-contract.merauke.go.id",
   "Driver": "Chrome CDP headless",

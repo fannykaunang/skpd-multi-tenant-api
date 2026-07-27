@@ -8,7 +8,7 @@ Production backend:
 ASPNETCORE_ENVIRONMENT=Production
 MAIN_ORIGIN=https://merauke.go.id
 AllowedHosts=merauke.go.id;api.merauke.go.id
-AppCors__AllowedOrigins__0=https://merauke.go.id
+Cors__AllowedOrigins__0=https://merauke.go.id
 ReverseProxy__KnownProxies__0=<IP_REVERSE_PROXY>
 Jwt__ExpiryMinutes=15
 Jwt__RefreshTokenExpiryDays=7
@@ -23,8 +23,7 @@ Production Next.js server:
 ```text
 MAIN_ORIGIN=https://merauke.go.id
 API_ORIGIN=https://api.merauke.go.id
-BROWSER_API_BASE=/api/v1
-NEXT_PUBLIC_MAIN_HOSTNAME=merauke.go.id
+MAIN_HOSTNAME=merauke.go.id
 ```
 
 `API_ORIGIN` dan credential internal tidak boleh diberi prefix `NEXT_PUBLIC_`. Browser client selalu memakai relative `/api/v1`.
@@ -34,10 +33,9 @@ Development defaults:
 ```text
 MAIN_ORIGIN=http://localhost:3005
 API_ORIGIN=http://localhost:5102
-BROWSER_API_BASE=/api/v1
 ```
 
-Next.js development rewrite meneruskan `/api/v1/**` ke `API_ORIGIN`. Production tidak memakai Next.js Route Handler atau rewrite untuk API.
+Next.js development rewrite meneruskan `/api/v1/**` ke `API_ORIGIN`. Production tidak memakai Next.js Route Handler atau rewrite untuk API. `BROWSER_API_BASE` adalah key lama yang tidak digunakan; browser selalu memakai relative `/api/v1`.
 
 ## Cookie contract
 

@@ -19,8 +19,8 @@ if (args.Any(arg => arg != "--apply"))
     return 2;
 }
 
-var environment = Environment.GetEnvironmentVariable("CUSTOM_CSS_IMPORT_ENVIRONMENT")
-    ?? Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT")
+var environment = FindSetting("CUSTOM_CSS_IMPORT_ENVIRONMENT")
+    ?? FindSetting("ASPNETCORE_ENVIRONMENT")
     ?? "Development";
 if (environment.Equals("Production", StringComparison.OrdinalIgnoreCase))
 {
@@ -33,7 +33,7 @@ if (!environment.Equals("Development", StringComparison.OrdinalIgnoreCase) &&
     Console.Error.WriteLine("IMPORT_ABORT code=environment_not_allowed");
     return 3;
 }
-if (apply && !string.Equals(Environment.GetEnvironmentVariable("ALLOW_CUSTOM_CSS_LEGACY_IMPORT"), "true", StringComparison.OrdinalIgnoreCase))
+if (apply && !string.Equals(FindSetting("ALLOW_CUSTOM_CSS_LEGACY_IMPORT"), "true", StringComparison.OrdinalIgnoreCase))
 {
     Console.Error.WriteLine("IMPORT_ABORT code=explicit_apply_guard_required");
     return 3;
@@ -41,12 +41,23 @@ if (apply && !string.Equals(Environment.GetEnvironmentVariable("ALLOW_CUSTOM_CSS
 
 var connectionString = FindConnectionString();
 var connectionBuilder = new MySqlConnectionStringBuilder(connectionString);
-var allowedDatabases = (Environment.GetEnvironmentVariable("CUSTOM_CSS_IMPORT_ALLOWED_DATABASES") ?? string.Empty)
+var allowedDatabases = (FindSetting("CUSTOM_CSS_IMPORT_ALLOWED_DATABASES") ?? string.Empty)
     .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
 if (!allowedDatabases.Contains(connectionBuilder.Database, StringComparer.OrdinalIgnoreCase))
 {
     Console.Error.WriteLine("IMPORT_ABORT code=database_not_allowlisted");
     return 3;
+}
+QaDatabaseMutationAuthorization? qaAuthorization = null;
+if (apply)
+{
+    qaAuthorization = QaDatabaseMutationGuard.Authorize(
+        environment,
+        connectionString,
+        FindSetting("ALLOW_QA_DATABASE_MUTATION"),
+        FindSetting("QA_DATABASE_ALLOWED_HOSTS"),
+        FindSetting("QA_DATABASE_ALLOWED_NAMES"));
+    Console.WriteLine($"QA database guard: allowed label={qaAuthorization.SafeDatabaseLabel}");
 }
 
 var configuration = new ConfigurationBuilder()
@@ -124,7 +135,7 @@ Console.WriteLine(JsonSerializer.Serialize(new
     validation.Summary.MaxNestingDepth,
     compiledHash = validation.CssHash,
     valid = true,
-    database = connectionBuilder.Database
+    database = qaAuthorization?.SafeDatabaseLabel ?? QaDatabaseMutationGuard.CreateSafeLabel(connectionString)
 }));
 
 if (!apply) return 0;
@@ -370,12 +381,21 @@ static string Hash(string value) => Convert.ToHexString(SHA256.HashData(Encoding
 
 static string FindConnectionString()
 {
-    var environmentValue = Environment.GetEnvironmentVariable("ConnectionStrings__MySql");
+    var value = FindSetting("ConnectionStrings__MySql");
+    return string.IsNullOrWhiteSpace(value)
+        ? throw new InvalidOperationException("Connection string tidak ditemukan.")
+        : value;
+}
+
+static string? FindSetting(string key)
+{
+    var environmentValue = Environment.GetEnvironmentVariable(key);
     if (!string.IsNullOrWhiteSpace(environmentValue)) return environmentValue;
     var path = Path.Combine(Directory.GetCurrentDirectory(), ".env.local");
-    const string key = "ConnectionStrings__MySql=";
-    var line = File.ReadLines(path).FirstOrDefault(value => value.StartsWith(key, StringComparison.Ordinal));
-    return line is null ? throw new InvalidOperationException("Connection string tidak ditemukan.") : line[key.Length..];
+    if (!File.Exists(path)) return null;
+    var prefix = $"{key}=";
+    var line = File.ReadLines(path).FirstOrDefault(item => item.StartsWith(prefix, StringComparison.Ordinal));
+    return line?[prefix.Length..];
 }
 
 file sealed record LegacyRow(int Id, int SkpdId, string Domain, string SourceCss, int CustomCssVersion, string? CustomCssHash);
