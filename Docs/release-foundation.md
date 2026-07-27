@@ -48,3 +48,10 @@ role/browser/public/CSS/media/metadata/sitemap/cleanup stage with PASS, FAIL, or
 SKIPPED plus duration and a sanitized reason. It requires an explicit QA
 database allowlist and keeps artifact packaging/manifest finalization out of
 the pre-merge run.
+
+## FASE 5A.1-R2 source provenance
+
+The original `phase-5a1-complete` release is retained but superseded for deployment
+because its text checksums depended on Windows working-tree EOL conversion. The R2
+contract, replacement lineage, and exact Git-blob policy are documented in
+`Docs/release-integrity-r2.md`.
