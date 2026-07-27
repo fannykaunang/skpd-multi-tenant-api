@@ -13,7 +13,9 @@ public interface ISkpdService
     Task<bool> DeleteAsync(int id, CancellationToken cancellationToken = default);
 }
 
-public sealed class SkpdService(IMySqlConnectionFactory connectionFactory) : ISkpdService
+public sealed class SkpdService(
+    IMySqlConnectionFactory connectionFactory,
+    IMediaUrlPolicy mediaUrlPolicy) : ISkpdService
 {
     public async Task<IReadOnlyList<Skpd>> GetAllAsync(CancellationToken cancellationToken = default)
     {
@@ -88,7 +90,7 @@ public sealed class SkpdService(IMySqlConnectionFactory connectionFactory) : ISk
         command.Parameters.AddWithValue("@nama", request.Nama);
         command.Parameters.AddWithValue("@slug", request.Slug);
         command.Parameters.AddWithValue("@domain", request.Domain);
-        command.Parameters.AddWithValue("@logoUrl", request.LogoUrl);
+        command.Parameters.AddWithValue("@logoUrl", (object?)NormalizeWritableMediaPath(request.LogoUrl) ?? DBNull.Value);
         command.Parameters.AddWithValue("@primaryColor", request.PrimaryColor);
         command.Parameters.AddWithValue("@secondaryColor", request.SecondaryColor);
         command.Parameters.AddWithValue("@themeType", request.ThemeType);
@@ -116,7 +118,7 @@ public sealed class SkpdService(IMySqlConnectionFactory connectionFactory) : ISk
         command.Parameters.AddWithValue("@id", id);
         command.Parameters.AddWithValue("@nama", request.Nama);
         command.Parameters.AddWithValue("@domain", request.Domain);
-        command.Parameters.AddWithValue("@logoUrl", request.LogoUrl);
+        command.Parameters.AddWithValue("@logoUrl", (object?)NormalizeWritableMediaPath(request.LogoUrl) ?? DBNull.Value);
         command.Parameters.AddWithValue("@primaryColor", request.PrimaryColor);
         command.Parameters.AddWithValue("@secondaryColor", request.SecondaryColor);
         command.Parameters.AddWithValue("@themeType", request.ThemeType);
@@ -136,6 +138,13 @@ public sealed class SkpdService(IMySqlConnectionFactory connectionFactory) : ISk
         command.Parameters.AddWithValue("@id", id);
 
         return await command.ExecuteNonQueryAsync(cancellationToken) > 0;
+    }
+
+    private string? NormalizeWritableMediaPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        return mediaUrlPolicy.NormalizeNewStoragePath(value);
     }
 
     private static Skpd MapSkpd(MySqlDataReader reader)

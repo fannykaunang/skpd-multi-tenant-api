@@ -47,7 +47,7 @@ public sealed class SecurityBaselineTests(SecurityDatabaseFixture fixture)
     [Fact]
     public async Task PublicBeritaService_ReturnsPublishedTenantDataOnly()
     {
-        var service = new BeritaService(fixture.Factory);
+        var service = new BeritaService(fixture.Factory, fixture.MediaUrlPolicy);
 
         var items = await service.GetPublishedAsync(fixture.TenantAId, null, 1, 20);
         var draft = await service.GetPublishedBySlugAsync(fixture.DraftSlug, fixture.TenantAId);
@@ -64,7 +64,7 @@ public sealed class SecurityBaselineTests(SecurityDatabaseFixture fixture)
     [Fact]
     public async Task AdminCannotBypassTenantButSuperAdminCan()
     {
-        var heroService = new SkpdHeroSettingsService(fixture.Factory);
+        var heroService = new SkpdHeroSettingsService(fixture.Factory, fixture.MediaUrlPolicy);
         var objectSkpdId = await heroService.GetSlideSkpdIdAsync(fixture.TenantBSlideId);
         Assert.Equal(fixture.TenantBId, objectSkpdId);
 

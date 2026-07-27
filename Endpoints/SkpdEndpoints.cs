@@ -19,6 +19,7 @@ public static class SkpdEndpoints
         publicGroup.MapGet("/by-domain", async (
             string domain,
             ISkpdService service,
+            IMediaUrlPolicy mediaUrlPolicy,
             CancellationToken cancellationToken) =>
         {
             if (string.IsNullOrWhiteSpace(domain))
@@ -36,6 +37,8 @@ public static class SkpdEndpoints
                 });
 
             var skpd = await service.GetByDomainAsync(normalizedDomain, cancellationToken);
+            if (skpd is not null)
+                skpd.LogoUrl = mediaUrlPolicy.ResolvePublicMediaUrl(skpd.LogoUrl);
             return skpd is null
                 ? Results.NotFound(new
                 {
@@ -75,7 +78,15 @@ public static class SkpdEndpoints
                 return Results.BadRequest(new { status = "error", message = "Domain tidak valid." });
             request.Domain = normalizedDomain;
 
-            var created = await service.CreateAsync(request, cancellationToken);
+            Skpd created;
+            try
+            {
+                created = await service.CreateAsync(request, cancellationToken);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
             await auditService.LogAsync(user, httpContext,
                 "CREATE_SKPD", "skpd.create", "skpd", created.Id,
                 "success", "created", oldData: null, newData: created, cancellationToken);
@@ -105,7 +116,15 @@ public static class SkpdEndpoints
             if (existing is null)
                 return Results.NotFound(new { status = "error", message = "SKPD tidak ditemukan" });
 
-            var updated = await service.UpdateAsync(id, request, cancellationToken);
+            bool updated;
+            try
+            {
+                updated = await service.UpdateAsync(id, request, cancellationToken);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
             if (!updated)
                 return Results.NotFound(new { status = "error", message = "SKPD tidak ditemukan" });
 

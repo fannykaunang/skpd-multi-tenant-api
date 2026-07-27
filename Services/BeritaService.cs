@@ -20,17 +20,20 @@ public interface IBeritaService
     Task<bool> IncrementPublishedViewCountAsync(long id, int skpdId, CancellationToken cancellationToken = default);
 }
 
-public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : IBeritaService
+public sealed class BeritaService(
+    IMySqlConnectionFactory connectionFactory,
+    IMediaUrlPolicy mediaUrlPolicy) : IBeritaService
 {
     internal const int RenderConfigNewsMaxLimit = 24;
 
-    public Task<IReadOnlyList<Berita>> GetPublishedAsync(
+    public async Task<IReadOnlyList<Berita>> GetPublishedAsync(
         int skpdId,
         int? categoryId,
         int page,
         int pageSize,
-        CancellationToken cancellationToken = default) =>
-        GetAllAsync(new BeritaQueryParams
+        CancellationToken cancellationToken = default)
+    {
+        var items = await GetAllAsync(new BeritaQueryParams
         {
             SkpdId = skpdId,
             CategoryId = categoryId,
@@ -38,6 +41,10 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
             Page = page,
             PageSize = pageSize
         }, cancellationToken);
+        foreach (var item in items)
+            NormalizePublicBerita(item);
+        return items;
+    }
 
     public async Task<PublicBeritaPagedResult?> GetPublishedPagedAsync(
         int skpdId,
@@ -70,6 +77,7 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
             offset,
             normalizedCategorySlug,
             cancellationToken);
+        NormalizePublicCards(items);
 
         return new PublicBeritaPagedResult
         {
@@ -144,7 +152,7 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         long id,
         int skpdId,
         CancellationToken cancellationToken = default) =>
-        GetByIdInternalAsync(id, skpdId, true, cancellationToken);
+        NormalizePublicBeritaAsync(GetByIdInternalAsync(id, skpdId, true, cancellationToken));
 
     private async Task<Berita?> GetByIdInternalAsync(
         long id,
@@ -214,7 +222,7 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         string slug,
         int skpdId,
         CancellationToken cancellationToken = default) =>
-        GetBySlugInternalAsync(slug, skpdId, true, cancellationToken);
+        NormalizePublicBeritaAsync(GetBySlugInternalAsync(slug, skpdId, true, cancellationToken));
 
     private async Task<Berita?> GetBySlugInternalAsync(
         string slug,
@@ -310,7 +318,9 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         await using var reader = await command.ExecuteReaderAsync(cancellationToken);
         while (await reader.ReadAsync(cancellationToken))
         {
-            items.Add(MapBerita(reader));
+            var item = MapBerita(reader);
+            NormalizePublicBerita(item);
+            items.Add(item);
         }
 
         return items;
@@ -320,7 +330,6 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
 
-        // Validate categoryId belongs to skpdId if categoryId is provided
         if (request.CategoryId.HasValue)
         {
             await using var checkCommand = connection.CreateCommand();
@@ -337,6 +346,8 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
             }
         }
 
+        var thumbnailUrl = NormalizeWritableMediaPath(request.ThumbnailUrl);
+        var galeri = NormalizeWritableGalleryJson(request.Galeri);
         await using var command = connection.CreateCommand();
 
         var publishedAt = request.Status == "published" ? "UTC_TIMESTAMP()" : "NULL";
@@ -353,8 +364,8 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         command.Parameters.AddWithValue("@slug", request.Slug);
         command.Parameters.AddWithValue("@excerpt", request.Excerpt);
         command.Parameters.AddWithValue("@content", request.Content);
-        command.Parameters.AddWithValue("@thumbnailUrl", request.ThumbnailUrl);
-        command.Parameters.AddWithValue("@galeri", (object?)request.Galeri ?? DBNull.Value);
+        command.Parameters.AddWithValue("@thumbnailUrl", (object?)thumbnailUrl ?? DBNull.Value);
+        command.Parameters.AddWithValue("@galeri", (object?)galeri ?? DBNull.Value);
         command.Parameters.AddWithValue("@status", request.Status);
         command.Parameters.AddWithValue("@isHighlight", request.IsHighlight);
         command.Parameters.AddWithValue("@isCommented", request.IsCommented);
@@ -376,11 +387,9 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
     {
         await using var connection = await connectionFactory.CreateOpenConnectionAsync(cancellationToken);
 
-        // Check if berita exists and get current data
         var currentBerita = await GetByIdAsync(id, cancellationToken);
         if (currentBerita == null) return false;
 
-        // Validate categoryId belongs to the same skpdId if categoryId is provided
         if (request.CategoryId.HasValue)
         {
             await using var checkCommand = connection.CreateCommand();
@@ -398,6 +407,8 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         }
 
         var shouldSetPublishedAt = currentBerita.Status != "published" && request.Status == "published";
+        var thumbnailUrl = NormalizeWritableMediaPath(request.ThumbnailUrl);
+        var galeri = NormalizeWritableGalleryJson(request.Galeri);
 
         await using var command = connection.CreateCommand();
 
@@ -424,8 +435,8 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
         command.Parameters.AddWithValue("@slug", request.Slug);
         command.Parameters.AddWithValue("@excerpt", request.Excerpt);
         command.Parameters.AddWithValue("@content", request.Content);
-        command.Parameters.AddWithValue("@thumbnailUrl", request.ThumbnailUrl);
-        command.Parameters.AddWithValue("@galeri", (object?)request.Galeri ?? DBNull.Value);
+        command.Parameters.AddWithValue("@thumbnailUrl", (object?)thumbnailUrl ?? DBNull.Value);
+        command.Parameters.AddWithValue("@galeri", (object?)galeri ?? DBNull.Value);
         command.Parameters.AddWithValue("@status", request.Status);
         command.Parameters.AddWithValue("@isHighlight", request.IsHighlight);
         command.Parameters.AddWithValue("@isCommented", request.IsCommented);
@@ -642,6 +653,77 @@ public sealed class BeritaService(IMySqlConnectionFactory connectionFactory) : I
             CategoryName = GetNullableString(reader, "category_name"),
             PublishedAt = GetNullableDateTime(reader, "published_at")
         };
+    }
+
+    private async Task<Berita?> NormalizePublicBeritaAsync(Task<Berita?> task)
+    {
+        var item = await task;
+        if (item is not null)
+            NormalizePublicBerita(item);
+        return item;
+    }
+
+    private void NormalizePublicBerita(Berita item)
+    {
+        item.ThumbnailUrl = mediaUrlPolicy.ResolvePublicMediaUrl(item.ThumbnailUrl);
+        item.Galeri = NormalizeGalleryJson(item.Galeri);
+    }
+
+    private void NormalizePublicCards(IEnumerable<PublicBeritaCardDto> items)
+    {
+        foreach (var item in items)
+            item.ThumbnailUrl = mediaUrlPolicy.ResolvePublicMediaUrl(item.ThumbnailUrl);
+    }
+
+    private string? NormalizeGalleryJson(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return value;
+        try
+        {
+            var urls = System.Text.Json.JsonSerializer.Deserialize<List<string>>(value);
+            if (urls is null)
+                return null;
+            var normalized = urls
+                .Select(mediaUrlPolicy.ResolvePublicMediaUrl)
+                .Where(static url => !string.IsNullOrWhiteSpace(url))
+                .ToArray();
+            return normalized.Length == 0 ? null : System.Text.Json.JsonSerializer.Serialize(normalized);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private string? NormalizeWritableMediaPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        return mediaUrlPolicy.NormalizeNewStoragePath(value);
+    }
+
+    private string? NormalizeWritableGalleryJson(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        try
+        {
+            var urls = System.Text.Json.JsonSerializer.Deserialize<List<string>>(value);
+            if (urls is null || urls.Count == 0)
+                return null;
+
+            var normalized = urls
+                .Select(NormalizeWritableMediaPath)
+                .Where(static url => !string.IsNullOrWhiteSpace(url))
+                .ToArray();
+            return normalized.Length == 0 ? null : System.Text.Json.JsonSerializer.Serialize(normalized);
+        }
+        catch (System.Text.Json.JsonException)
+        {
+            throw new MediaValidationException("invalid_media_gallery", "Galeri media tidak valid.");
+        }
     }
 
     private static string? GetNullableString(MySqlDataReader reader, string column)

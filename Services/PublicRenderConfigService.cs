@@ -12,7 +12,8 @@ public interface IPublicRenderConfigService
 public sealed class PublicRenderConfigService(
     IMySqlConnectionFactory connectionFactory,
     IPublicRenderConfigCache cache,
-    ITenantResolver tenantResolver)
+    ITenantResolver tenantResolver,
+    IMediaUrlPolicy mediaUrlPolicy)
     : IPublicRenderConfigService
 {
     private const int DefaultSectionLimit = 6;
@@ -40,6 +41,7 @@ public sealed class PublicRenderConfigService(
         var tenant = await ResolveTenantAsync(connection, tenantId.Value, ct);
         if (tenant is null)
             return null;
+        tenant.LogoUrl = mediaUrlPolicy.ResolvePublicMediaUrl(tenant.LogoUrl);
 
         var theme = await GetThemeAsync(connection, tenant, ct);
         var navigation = await GetNavigationAsync(connection, tenant.Id, ct);
@@ -100,7 +102,9 @@ public sealed class PublicRenderConfigService(
                    st.header_style,
                    st.footer_style,
                    st.hero_layout,
-                   st.custom_css
+                   st.custom_css,
+                   st.custom_css_hash,
+                   st.custom_css_version
             FROM skpd_templates st
             LEFT JOIN templates t ON t.id = st.template_id AND t.is_active = 1
             WHERE st.skpd_id = @skpdId
@@ -132,8 +136,21 @@ public sealed class PublicRenderConfigService(
             HeaderStyle = GetNullableString(reader, "header_style") ?? "default",
             FooterStyle = GetNullableString(reader, "footer_style") ?? "default",
             HeroLayout = GetNullableString(reader, "hero_layout") ?? tenant.LayoutType,
-            CustomCss = GetNullableString(reader, "custom_css")
+            CustomCss = ResolveCompiledCustomCss(reader),
+            CustomCssHash = GetNullableString(reader, "custom_css_hash"),
+            CustomCssVersion = reader.GetInt32("custom_css_version")
         };
+    }
+
+    private static string? ResolveCompiledCustomCss(MySqlDataReader reader)
+    {
+        var css = GetNullableString(reader, "custom_css");
+        var hash = GetNullableString(reader, "custom_css_hash");
+        var version = reader.GetInt32(reader.GetOrdinal("custom_css_version"));
+        if (string.IsNullOrWhiteSpace(css)) return null;
+        if (version <= 0 || hash is null || hash.Length != 64 || !hash.All(Uri.IsHexDigit)) return null;
+        var actual = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(System.Text.Encoding.UTF8.GetBytes(css))).ToLowerInvariant();
+        return string.Equals(actual, hash, StringComparison.Ordinal) ? css : null;
     }
 
     private static async Task<List<PublicMenuItemDto>> GetNavigationAsync(
@@ -207,7 +224,7 @@ public sealed class PublicRenderConfigService(
         return BuildMenuTree(flatItems);
     }
 
-    private static async Task<List<PublicRenderSectionDto>> GetMergedSectionsAsync(
+    private async Task<List<PublicRenderSectionDto>> GetMergedSectionsAsync(
         MySqlConnection connection,
         int skpdId,
         int? templateId,
@@ -348,7 +365,7 @@ public sealed class PublicRenderConfigService(
             .ToList();
     }
 
-    private static async Task<object?> GetSectionDataAsync(
+    private async Task<object?> GetSectionDataAsync(
         MySqlConnection connection,
         PublicTenantDto tenant,
         PublicRenderSectionDto section,
@@ -356,9 +373,9 @@ public sealed class PublicRenderConfigService(
     {
         return section.DataSourceKey switch
         {
-            "hero" => await GetHeroAsync(connection, tenant.Id, ct),
-            "berita" => await GetNewsAsync(connection, tenant.Id, section.Limit ?? DefaultSectionLimit, ct),
-            "galeri" => await GetGalleryAsync(connection, tenant.Id, section.Limit ?? 9, ct),
+            "hero" => await GetHeroAsync(connection, tenant.Id, mediaUrlPolicy, ct),
+            "berita" => await GetNewsAsync(connection, tenant.Id, section.Limit ?? DefaultSectionLimit, mediaUrlPolicy, ct),
+            "galeri" => await GetGalleryAsync(connection, tenant.Id, section.Limit ?? 9, mediaUrlPolicy, ct),
             "kontak" => await GetContactAsync(connection, tenant, ct),
             "pages" => await GetPagesAsync(connection, tenant.Id, section.Config, section.Limit ?? 1, ct),
             "agenda" => section.Config,
@@ -371,6 +388,7 @@ public sealed class PublicRenderConfigService(
     private static async Task<PublicHeroSettingsDto?> GetHeroAsync(
         MySqlConnection connection,
         int skpdId,
+        IMediaUrlPolicy mediaUrlPolicy,
         CancellationToken ct)
     {
         PublicHeroSettingsDto? hero;
@@ -397,10 +415,10 @@ public sealed class PublicRenderConfigService(
                 HeroType = GetNullableString(reader, "hero_type") ?? "image",
                 Title = GetNullableString(reader, "title"),
                 Subtitle = GetNullableString(reader, "subtitle"),
-                BackgroundImage = PublicLinkSafety.NormalizeMediaUrl(GetNullableString(reader, "background_image")),
+                BackgroundImage = mediaUrlPolicy.ResolvePublicMediaUrl(GetNullableString(reader, "background_image")),
                 OverlayOpacity = reader.GetDecimal("overlay_opacity"),
                 Height = GetNullableString(reader, "height") ?? "500px",
-                VideoUrl = PublicLinkSafety.NormalizeMediaUrl(GetNullableString(reader, "video_url")),
+                VideoUrl = mediaUrlPolicy.ResolvePublicMediaUrl(GetNullableString(reader, "video_url")),
                 IsActive = reader.GetBoolean("is_active")
             };
         }
@@ -421,7 +439,7 @@ public sealed class PublicRenderConfigService(
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                var imageUrl = PublicLinkSafety.NormalizeMediaUrl(GetNullableString(reader, "image_url"));
+                var imageUrl = mediaUrlPolicy.ResolvePublicMediaUrl(GetNullableString(reader, "image_url"));
                 if (imageUrl is null)
                     continue;
 
@@ -449,15 +467,20 @@ public sealed class PublicRenderConfigService(
         MySqlConnection connection,
         int skpdId,
         int limit,
+        IMediaUrlPolicy mediaUrlPolicy,
         CancellationToken ct)
     {
-        return await BeritaService.GetPublishedCardsForRenderConfigAsync(connection, skpdId, limit, ct);
+        var items = await BeritaService.GetPublishedCardsForRenderConfigAsync(connection, skpdId, limit, ct);
+        foreach (var item in items)
+            item.ThumbnailUrl = mediaUrlPolicy.ResolvePublicMediaUrl(item.ThumbnailUrl);
+        return items;
     }
 
     private static async Task<List<PublicMediaItemDto>> GetGalleryAsync(
         MySqlConnection connection,
         int skpdId,
         int limit,
+        IMediaUrlPolicy mediaUrlPolicy,
         CancellationToken ct)
     {
         limit = ClampLimit(limit);
@@ -491,7 +514,7 @@ public sealed class PublicRenderConfigService(
                 Title = GetNullableString(reader, "title"),
                 Slug = GetNullableString(reader, "slug"),
                 Description = GetNullableString(reader, "description"),
-                FilePath = GetNullableString(reader, "file_path"),
+                FilePath = mediaUrlPolicy.ResolvePublicMediaUrl(GetNullableString(reader, "file_path")),
                 FileType = GetNullableString(reader, "file_type"),
                 FileSize = GetNullableInt(reader, "file_size") ?? 0,
                 CreatedAt = reader.GetDateTime("created_at")

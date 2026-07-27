@@ -20,7 +20,9 @@ public interface ISkpdHeroSettingsService
     Task ReorderSlidesAsync(int heroSettingId, int[] orderedIds, CancellationToken ct = default);
 }
 
-public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFactory) : ISkpdHeroSettingsService
+public sealed class SkpdHeroSettingsService(
+    IMySqlConnectionFactory connectionFactory,
+    IMediaUrlPolicy mediaUrlPolicy) : ISkpdHeroSettingsService
 {
     // ─── Hero Settings ────────────────────────────────────────────────
 
@@ -77,11 +79,11 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
                 HeroType = reader.GetString(reader.GetOrdinal("hero_type")),
                 Title = reader.IsDBNull(reader.GetOrdinal("title")) ? null : reader.GetString(reader.GetOrdinal("title")),
                 Subtitle = reader.IsDBNull(reader.GetOrdinal("subtitle")) ? null : reader.GetString(reader.GetOrdinal("subtitle")),
-                BackgroundImage = PublicLinkSafety.NormalizeMediaUrl(
+                BackgroundImage = mediaUrlPolicy.ResolvePublicMediaUrl(
                     reader.IsDBNull(reader.GetOrdinal("background_image")) ? null : reader.GetString(reader.GetOrdinal("background_image"))),
                 OverlayOpacity = reader.GetDecimal(reader.GetOrdinal("overlay_opacity")),
                 Height = reader.IsDBNull(reader.GetOrdinal("height")) ? "500px" : reader.GetString(reader.GetOrdinal("height")),
-                VideoUrl = PublicLinkSafety.NormalizeMediaUrl(
+                VideoUrl = mediaUrlPolicy.ResolvePublicMediaUrl(
                     reader.IsDBNull(reader.GetOrdinal("video_url")) ? null : reader.GetString(reader.GetOrdinal("video_url"))),
                 IsActive = true
             };
@@ -102,7 +104,7 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
             await using var reader = await cmd.ExecuteReaderAsync(ct);
             while (await reader.ReadAsync(ct))
             {
-                var imageUrl = PublicLinkSafety.NormalizeMediaUrl(reader.GetString(reader.GetOrdinal("image_url")));
+                var imageUrl = mediaUrlPolicy.ResolvePublicMediaUrl(reader.GetString(reader.GetOrdinal("image_url")));
                 if (imageUrl is null)
                     continue;
 
@@ -152,7 +154,7 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
         cmd.Parameters.AddWithValue("@height", request.Height);
         cmd.Parameters.AddWithValue("@title", (object?)request.Title ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@subtitle", (object?)request.Subtitle ?? DBNull.Value);
-        cmd.Parameters.AddWithValue("@videoUrl", (object?)request.VideoUrl ?? DBNull.Value);
+        cmd.Parameters.AddWithValue("@videoUrl", (object?)NormalizeWritableMediaPath(request.VideoUrl) ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@isActive", request.IsActive);
 
         await cmd.ExecuteNonQueryAsync(ct);
@@ -359,10 +361,10 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
         };
     }
 
-    private static void AddSlideParams(MySqlConnector.MySqlCommand cmd, UpsertSkpdHeroSlideRequest r)
+    private void AddSlideParams(MySqlConnector.MySqlCommand cmd, UpsertSkpdHeroSlideRequest r)
     {
         cmd.Parameters.AddWithValue("@heroSettingId", r.HeroSettingId);
-        cmd.Parameters.AddWithValue("@imageUrl", r.ImageUrl);
+        cmd.Parameters.AddWithValue("@imageUrl", NormalizeWritableMediaPath(r.ImageUrl));
         cmd.Parameters.AddWithValue("@title", (object?)r.Title ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@subtitle", (object?)r.Subtitle ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@buttonText", (object?)r.ButtonText ?? DBNull.Value);
@@ -371,5 +373,12 @@ public sealed class SkpdHeroSettingsService(IMySqlConnectionFactory connectionFa
         cmd.Parameters.AddWithValue("@textAlign", r.TextAlign);
         cmd.Parameters.AddWithValue("@sortOrder", r.SortOrder);
         cmd.Parameters.AddWithValue("@isActive", r.IsActive);
+    }
+
+    private string? NormalizeWritableMediaPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        return mediaUrlPolicy.NormalizeNewStoragePath(value);
     }
 }

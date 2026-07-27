@@ -12,7 +12,9 @@ public interface ITemplateService
     Task DeleteAsync(int id, CancellationToken ct = default);
 }
 
-public class TemplateService(IMySqlConnectionFactory connectionFactory) : ITemplateService
+public class TemplateService(
+    IMySqlConnectionFactory connectionFactory,
+    IMediaUrlPolicy mediaUrlPolicy) : ITemplateService
 {
     public async Task<IEnumerable<Template>> GetAllAsync(CancellationToken ct = default)
     {
@@ -91,7 +93,7 @@ public class TemplateService(IMySqlConnectionFactory connectionFactory) : ITempl
 
         var pprev = cmd.CreateParameter();
         pprev.ParameterName = "@preview_image";
-        pprev.Value = request.PreviewImage ?? (object)DBNull.Value;
+        pprev.Value = NormalizeWritableMediaPath(request.PreviewImage) ?? (object)DBNull.Value;
         cmd.Parameters.Add(pprev);
 
         var pactive = cmd.CreateParameter();
@@ -146,7 +148,7 @@ public class TemplateService(IMySqlConnectionFactory connectionFactory) : ITempl
 
         var pprev = cmd.CreateParameter();
         pprev.ParameterName = "@preview_image";
-        pprev.Value = request.PreviewImage ?? (object)DBNull.Value;
+        pprev.Value = NormalizeWritableMediaPath(request.PreviewImage) ?? (object)DBNull.Value;
         cmd.Parameters.Add(pprev);
 
         var pactive = cmd.CreateParameter();
@@ -196,5 +198,12 @@ public class TemplateService(IMySqlConnectionFactory connectionFactory) : ITempl
             IsActive = reader.GetBoolean(reader.GetOrdinal("is_active")),
             CreatedAt = reader.GetDateTime(reader.GetOrdinal("created_at"))
         };
+    }
+
+    private string? NormalizeWritableMediaPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        return mediaUrlPolicy.NormalizeNewStoragePath(value);
     }
 }

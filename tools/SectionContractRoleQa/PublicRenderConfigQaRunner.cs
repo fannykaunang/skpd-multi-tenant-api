@@ -89,10 +89,10 @@ public sealed record PublicRenderBrowserResult(
     {
         return Uri.TryCreate(left, UriKind.Absolute, out var leftUri)
             && Uri.TryCreate(right, UriKind.Absolute, out var rightUri)
-            && IsHttpScheme(leftUri)
+            && leftUri.Scheme.Equals(Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)
+            && leftUri.IsDefaultPort
             && IsHttpScheme(rightUri)
             && string.Equals(leftUri.Host, rightUri.Host, StringComparison.OrdinalIgnoreCase)
-            && leftUri.Port == rightUri.Port
             && string.Equals(leftUri.AbsolutePath.TrimEnd('/'), rightUri.AbsolutePath.TrimEnd('/'), StringComparison.Ordinal)
             && string.Equals(leftUri.Query, rightUri.Query, StringComparison.Ordinal);
     }
@@ -107,9 +107,8 @@ public sealed record PublicRenderQaAccount(
     string Email,
     string Password);
 
-public sealed record PublicRenderLoginResult(
+public sealed record PublicRenderCsrfResult(
     int CsrfStatus = 0,
-    int LoginStatus = 0,
     string? CsrfToken = null,
     string? FailureReason = null);
 
@@ -158,7 +157,6 @@ internal static class PublicRenderConfigQaRunner
     private const string HeroSlideMarker = "QA Render Hero Slide Marker";
     private const string CacheInvalidatedHeroSlideMarker = "QA Render Hero Slide Cache Invalidated";
     private const string HeroSlideSubtitle = "QA render-config slider smoke";
-    private const string HeroSlideImageUrl = "/uploads/qa-render-hero-slide.jpg";
     private const string AboutMarker = "QA_RENDER_CONFIG_MARKER";
     private const int ViewportWidth = 1440;
     private const int ViewportHeight = 1000;
@@ -168,6 +166,9 @@ internal static class PublicRenderConfigQaRunner
         PropertyNameCaseInsensitive = true,
         WriteIndented = true,
     };
+
+    private static string GetHeroSlideImageUrl(int skpdId) =>
+        $"/uploads/{skpdId}/2026/07/qa-render-hero-slide.jpg";
 
     public static async Task<PublicRenderConfigQaReport> RunAsync(
         MySqlConnection connection,
@@ -193,6 +194,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 CacheInvalidatedHeroMarker,
                 "QA render-config parent cache invalidation",
@@ -316,7 +318,7 @@ internal static class PublicRenderConfigQaRunner
             cancellationToken);
 
         var heroSettingId = await EnsureHeroSettingsAsync(connection, skpdId, cancellationToken);
-        var heroSlideId = await EnsureHeroSlideFixtureAsync(connection, heroSettingId, cancellationToken);
+        var heroSlideId = await EnsureHeroSlideFixtureAsync(connection, heroSettingId, skpdId, cancellationToken);
         await EnsureUnavailableTenantAsync(connection, "QA_RENDER_INACTIVE", "qa-inactive", InactiveTenantDomain, false, false, cancellationToken);
         await EnsureUnavailableTenantAsync(connection, "QA_RENDER_DELETED", "qa-deleted", DeletedTenantDomain, true, true, cancellationToken);
 
@@ -769,6 +771,7 @@ internal static class PublicRenderConfigQaRunner
     private static async Task<int> EnsureHeroSlideFixtureAsync(
         MySqlConnection connection,
         int heroSettingId,
+        int skpdId,
         CancellationToken cancellationToken)
     {
         await ExecuteNonQueryAsync(
@@ -804,7 +807,7 @@ internal static class PublicRenderConfigQaRunner
         var parameters = new Dictionary<string, object?>
         {
             ["@heroSettingId"] = heroSettingId,
-            ["@imageUrl"] = HeroSlideImageUrl,
+            ["@imageUrl"] = GetHeroSlideImageUrl(skpdId),
             ["@title"] = HeroSlideMarker,
             ["@subtitle"] = HeroSlideSubtitle,
             ["@buttonText"] = null,
@@ -875,6 +878,7 @@ internal static class PublicRenderConfigQaRunner
         MySqlConnection connection,
         PublicRenderSeedInfo seed,
         string apiBaseUrl,
+        string frontendBaseUrl,
         string otpHashKey,
         string title,
         string subtitle,
@@ -907,7 +911,7 @@ internal static class PublicRenderConfigQaRunner
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
             var csrfToken = document.RootElement.GetProperty("token").GetString()
                 ?? throw new InvalidOperationException("Token CSRF public render-config QA tidak tersedia.");
-            client.DefaultRequestHeaders.Add("Origin", "http://localhost:3005");
+            client.DefaultRequestHeaders.Add("Origin", ResolveHttpOrigin(frontendBaseUrl));
             client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrfToken);
         }
 
@@ -931,6 +935,7 @@ internal static class PublicRenderConfigQaRunner
         MySqlConnection connection,
         PublicRenderSeedInfo seed,
         string apiBaseUrl,
+        string frontendBaseUrl,
         string otpHashKey,
         string title,
         CancellationToken cancellationToken)
@@ -962,7 +967,7 @@ internal static class PublicRenderConfigQaRunner
             using var document = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
             var csrfToken = document.RootElement.GetProperty("token").GetString()
                 ?? throw new InvalidOperationException("Token CSRF public render-config QA tidak tersedia.");
-            client.DefaultRequestHeaders.Add("Origin", "http://localhost:3005");
+            client.DefaultRequestHeaders.Add("Origin", ResolveHttpOrigin(frontendBaseUrl));
             client.DefaultRequestHeaders.Add("X-CSRF-TOKEN", csrfToken);
         }
 
@@ -971,7 +976,7 @@ internal static class PublicRenderConfigQaRunner
             JsonBody(new
             {
                 heroSettingId = seed.HeroSettingId,
-                imageUrl = HeroSlideImageUrl,
+                imageUrl = GetHeroSlideImageUrl(seed.SkpdId),
                 title,
                 subtitle = HeroSlideSubtitle,
                 buttonText = (string?)null,
@@ -998,6 +1003,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 HeroSlideMarker,
                 cancellationToken);
@@ -1008,6 +1014,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 HeroMarker,
                 "QA render-config public smoke",
@@ -1087,7 +1094,7 @@ internal static class PublicRenderConfigQaRunner
             {
                 ["@heroSettingId"] = seed.HeroSettingId,
                 ["@slideId"] = seed.HeroSlideId,
-                ["@imageUrl"] = HeroSlideImageUrl,
+                ["@imageUrl"] = GetHeroSlideImageUrl(seed.SkpdId),
                 ["@title"] = HeroSlideMarker,
                 ["@subtitle"] = HeroSlideSubtitle,
             },
@@ -1193,7 +1200,7 @@ internal static class PublicRenderConfigQaRunner
                 ["@parentSubtitle"] = "QA render-config public smoke",
                 ["@slideTitle"] = HeroSlideMarker,
                 ["@slideSubtitle"] = HeroSlideSubtitle,
-                ["@imageUrl"] = HeroSlideImageUrl,
+                ["@imageUrl"] = GetHeroSlideImageUrl(seed.SkpdId),
             },
             cancellationToken);
 
@@ -1332,6 +1339,7 @@ internal static class PublicRenderConfigQaRunner
                 connection,
                 seed,
                 options.ApiBaseUrl,
+                options.FrontendBaseUrl,
                 options.OtpHashKey,
                 CacheInvalidatedHeroSlideMarker,
                 cancellationToken);
@@ -1339,7 +1347,9 @@ internal static class PublicRenderConfigQaRunner
                 checks,
                 "Hero slide mutation response",
                 "2xx",
-                slideMutation.IsSuccessStatusCode ? "2xx" : $"{slideMutation.StatusCode}");
+                slideMutation.IsSuccessStatusCode
+                    ? "2xx"
+                    : $"{slideMutation.StatusCode}:{GetSanitizedApiFailureReason(slideMutation.Body)}");
 
             AddCheck(
                 checks,
@@ -1457,9 +1467,9 @@ internal static class PublicRenderConfigQaRunner
         var account = await SeedHeroQaAccountAsync(connection, seed.SkpdId, cancellationToken);
         await NavigateAndWaitAsync(cdp, options.FrontendBaseUrl, "/", 1000, cancellationToken);
 
-        var loginExpression = $$"""
+        var csrfExpression = """
         (async () => {
-          const result = { csrfStatus: 0, loginStatus: 0, csrfToken: '', failureReason: '' };
+          const result = { csrfStatus: 0, csrfToken: '', failureReason: '' };
           try {
             const csrf = await fetch('/api/v1/auth/csrf', { credentials: 'same-origin', cache: 'no-store' });
             result.csrfStatus = csrf.status;
@@ -1469,18 +1479,6 @@ internal static class PublicRenderConfigQaRunner
             }
             const csrfJson = await csrf.json();
             result.csrfToken = csrfJson.token || '';
-
-            const login = await fetch('/api/v1/auth/login', {
-              method: 'POST',
-              credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': result.csrfToken },
-              body: JSON.stringify({
-                usernameOrEmail: {{JsonSerializer.Serialize(account.Email)}},
-                password: {{JsonSerializer.Serialize(account.Password)}}
-              })
-            });
-            result.loginStatus = login.status;
-            if (!login.ok) result.failureReason = `login-${login.status}`;
             return result;
           } catch (error) {
             result.failureReason = `exception:${error && error.name ? error.name : 'Error'}`;
@@ -1489,12 +1487,12 @@ internal static class PublicRenderConfigQaRunner
         })()
         """;
 
-        var login = await EvaluateJsonAsync<PublicRenderLoginResult>(cdp, loginExpression, cancellationToken)
-            ?? new PublicRenderLoginResult(FailureReason: "login-result-empty");
-        if (!string.IsNullOrWhiteSpace(login.FailureReason))
+        var csrf = await EvaluateJsonAsync<PublicRenderCsrfResult>(cdp, csrfExpression, cancellationToken)
+            ?? new PublicRenderCsrfResult(FailureReason: "csrf-result-empty");
+        if (!string.IsNullOrWhiteSpace(csrf.FailureReason))
         {
             throw new InvalidOperationException(
-                $"Browser same-origin login gagal: {login.FailureReason}; csrf={login.CsrfStatus}; login={login.LoginStatus}.");
+                $"Browser same-origin CSRF gagal: {csrf.FailureReason}; csrf={csrf.CsrfStatus}.");
         }
 
         var otp = await SeedOtpAsync(connection, account.Email, options.OtpHashKey, cancellationToken);
@@ -1505,7 +1503,7 @@ internal static class PublicRenderConfigQaRunner
             const verify = await fetch('/api/v1/auth/verify-otp', {
               method: 'POST',
               credentials: 'same-origin',
-              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': {{JsonSerializer.Serialize(login.CsrfToken ?? string.Empty)}} },
+              headers: { 'Content-Type': 'application/json', 'X-CSRF-TOKEN': {{JsonSerializer.Serialize(csrf.CsrfToken ?? string.Empty)}} },
               body: JSON.stringify({
                 usernameOrEmail: {{JsonSerializer.Serialize(account.Email)}},
                 code: {{JsonSerializer.Serialize(otp)}}
@@ -1631,7 +1629,13 @@ internal static class PublicRenderConfigQaRunner
         string label,
         CancellationToken cancellationToken)
     {
-        using var handler = new HttpClientHandler { AllowAutoRedirect = false };
+        using var handler = new HttpClientHandler
+        {
+            AllowAutoRedirect = false,
+            ServerCertificateCustomValidationCallback = (request, _, _, errors) =>
+                request.RequestUri?.IsLoopback == true
+                || errors == System.Net.Security.SslPolicyErrors.None
+        };
         using var client = new HttpClient(handler);
         using var request = new HttpRequestMessage(HttpMethod.Get, $"{options.FrontendBaseUrl.TrimEnd('/')}{path}");
         request.Headers.Host = host;
@@ -2265,6 +2269,18 @@ internal static class PublicRenderConfigQaRunner
         return value.EndsWith("/", StringComparison.Ordinal) ? value : $"{value}/";
     }
 
+    private static string ResolveHttpOrigin(string value)
+    {
+        if (!Uri.TryCreate(value, UriKind.Absolute, out var uri)
+            || (uri.Scheme != Uri.UriSchemeHttp && uri.Scheme != Uri.UriSchemeHttps)
+            || !string.IsNullOrEmpty(uri.UserInfo))
+        {
+            throw new InvalidOperationException("FrontendBaseUrl harus berupa absolute HTTP(S) URL.");
+        }
+
+        return uri.GetLeftPart(UriPartial.Authority);
+    }
+
     private static async Task<int> ExecuteNonQueryAsync(
         MySqlConnection connection,
         string sql,
@@ -2383,6 +2399,29 @@ internal static class PublicRenderConfigQaRunner
         var frontend = new Uri(frontendBaseUrl);
         var builder = new UriBuilder(frontend.Scheme, hostname, frontend.Port, path);
         return builder.Uri.AbsoluteUri;
+    }
+
+    private static string GetSanitizedApiFailureReason(string body)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(body);
+            var root = document.RootElement;
+            var value = root.TryGetProperty("code", out var code)
+                ? code.GetString()
+                : root.TryGetProperty("message", out var message)
+                    ? message.GetString()
+                    : null;
+            if (string.IsNullOrWhiteSpace(value)) return "request-rejected";
+            return new string(value
+                .Take(80)
+                .Select(character => char.IsLetterOrDigit(character) || character is '-' or '_' ? character : '-')
+                .ToArray());
+        }
+        catch (JsonException)
+        {
+            return "request-rejected";
+        }
     }
 
     private static string EscapePipe(string value) => value.Replace("|", "\\|", StringComparison.Ordinal);

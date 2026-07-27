@@ -8,6 +8,7 @@ public interface IMediaService
 {
     Task<IReadOnlyList<MediaItem>> GetAllAsync(int? skpdId, CancellationToken ct = default);
     Task<MediaItem?> GetByIdAsync(long id, CancellationToken ct = default);
+    Task<MediaItem?> GetByIdForSkpdAsync(long id, int skpdId, CancellationToken ct = default);
     Task<MediaItem> CreateAsync(MediaItem item, CancellationToken ct = default);
     Task<bool> DeleteAsync(long id, CancellationToken ct = default);
 }
@@ -73,6 +74,30 @@ public sealed class MediaService(IMySqlConnectionFactory connectionFactory) : IM
             LIMIT 1
             """;
         command.Parameters.AddWithValue("@id", id);
+
+        await using var reader = await command.ExecuteReaderAsync(ct);
+        return await reader.ReadAsync(ct) ? MapMedia(reader) : null;
+    }
+
+    public async Task<MediaItem?> GetByIdForSkpdAsync(long id, int skpdId, CancellationToken ct = default)
+    {
+        await using var connection = await connectionFactory.CreateOpenConnectionAsync(ct);
+        await using var command = connection.CreateCommand();
+        command.CommandText = """
+            SELECT m.id, m.skpd_id, s.nama AS skpd_nama,
+                   m.uploaded_by, u.username AS uploaded_by_name,
+                   m.file_name, m.title, m.slug, m.description,
+                   m.file_path, m.file_type, m.file_size, m.created_at
+            FROM media m
+            LEFT JOIN skpd s ON s.id = m.skpd_id
+            LEFT JOIN users u ON u.id = m.uploaded_by
+            WHERE m.id = @id
+              AND m.skpd_id = @skpdId
+              AND m.deleted_at IS NULL
+            LIMIT 1
+            """;
+        command.Parameters.AddWithValue("@id", id);
+        command.Parameters.AddWithValue("@skpdId", skpdId);
 
         await using var reader = await command.ExecuteReaderAsync(ct);
         return await reader.ReadAsync(ct) ? MapMedia(reader) : null;

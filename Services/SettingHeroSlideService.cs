@@ -12,7 +12,9 @@ public interface ISettingHeroSlideService
     Task ReorderAsync(int[] orderedIds, CancellationToken ct = default);
 }
 
-public sealed class SettingHeroSlideService(IMySqlConnectionFactory connectionFactory) : ISettingHeroSlideService
+public sealed class SettingHeroSlideService(
+    IMySqlConnectionFactory connectionFactory,
+    IMediaUrlPolicy mediaUrlPolicy) : ISettingHeroSlideService
 {
     public async Task<List<SettingHeroSlide>> GetAllAsync(CancellationToken ct = default)
     {
@@ -139,9 +141,9 @@ public sealed class SettingHeroSlideService(IMySqlConnectionFactory connectionFa
         };
     }
 
-    private static void AddParams(MySqlConnector.MySqlCommand cmd, UpsertSettingHeroSlideRequest r)
+    private void AddParams(MySqlConnector.MySqlCommand cmd, UpsertSettingHeroSlideRequest r)
     {
-        cmd.Parameters.AddWithValue("@imageUrl", r.ImageUrl);
+        cmd.Parameters.AddWithValue("@imageUrl", NormalizeWritableMediaPath(r.ImageUrl));
         cmd.Parameters.AddWithValue("@title", (object?)r.Title ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@subtitle", (object?)r.Subtitle ?? DBNull.Value);
         cmd.Parameters.AddWithValue("@buttonText", (object?)r.ButtonText ?? DBNull.Value);
@@ -151,5 +153,12 @@ public sealed class SettingHeroSlideService(IMySqlConnectionFactory connectionFa
         cmd.Parameters.AddWithValue("@overlayOpacity", r.OverlayOpacity);
         cmd.Parameters.AddWithValue("@sortOrder", r.SortOrder);
         cmd.Parameters.AddWithValue("@isActive", r.IsActive);
+    }
+
+    private string? NormalizeWritableMediaPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        return mediaUrlPolicy.NormalizeNewStoragePath(value);
     }
 }

@@ -73,7 +73,15 @@ public static class SkpdHeroSettingsEndpoints
             request.HeroType = heroType;
 
             var oldData = await service.GetBySkpdIdAsync(effectiveSkpdId.Value, ct);
-            var updated = await service.UpsertAsync(effectiveSkpdId.Value, request, ct);
+            SkpdHeroSettings updated;
+            try
+            {
+                updated = await service.UpsertAsync(effectiveSkpdId.Value, request, ct);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "UPSERT_SKPD_HERO_SETTINGS", "skpd.hero_settings.upsert", "skpd_hero_settings", updated.Id,
@@ -151,7 +159,15 @@ public static class SkpdHeroSettingsEndpoints
                 return Results.BadRequest(new { message = "textAlign harus bernilai: middle-left, middle-center, middle-right, bottom-left, bottom-center, atau bottom-right." });
             request.TextAlign = textAlign;
 
-            var slide = await service.CreateSlideAsync(request, ct);
+            SkpdHeroSlide slide;
+            try
+            {
+                slide = await service.CreateSlideAsync(request, ct);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "CREATE_HERO_SLIDE", "skpd.hero_slide.create", "skpd_hero_slides", slide.Id,
@@ -194,7 +210,15 @@ public static class SkpdHeroSettingsEndpoints
             if (request.HeroSettingId != oldSlide.HeroSettingId)
                 return Results.BadRequest(new { message = "Hero setting slide tidak boleh dipindahkan." });
 
-            var updated = await service.UpdateSlideAsync(id, request, ct);
+            SkpdHeroSlide? updated;
+            try
+            {
+                updated = await service.UpdateSlideAsync(id, request, ct);
+            }
+            catch (MediaValidationException ex)
+            {
+                return Results.BadRequest(new { status = "error", code = ex.Code, message = ex.Message });
+            }
 
             await auditService.LogAsync(user, httpContext,
                 "UPDATE_HERO_SLIDE", "skpd.hero_slide.update", "skpd_hero_slides", id,

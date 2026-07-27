@@ -1,7 +1,7 @@
 ﻿# Public Render Config QA
 
-Generated at: 2026-07-20 02.30.48 +09:00
-API: `http://localhost:5102/api/v1`
+Generated at: 2026-07-27 09.24.06 +09:00
+API: `http://127.0.0.1:5102/api/v1`
 Frontend: `http://localhost:3005`
 Public host: `qa-render-contract.merauke.go.id`
 Driver: Chrome CDP headless
@@ -74,8 +74,8 @@ URL: `http://qa-render-contract.merauke.go.id:3005/`
 Final path: `/`
 Final hostname: `qa-render-contract.merauke.go.id`
 Client navigation: `/berita`
-Canonical: `http://qa-render-contract.merauke.go.id:3005/`
-Open Graph URL: `http://qa-render-contract.merauke.go.id:3005`
+Canonical: `https://qa-render-contract.merauke.go.id/`
+Open Graph URL: `https://qa-render-contract.merauke.go.id`
 Internal prefix leaked: `False`
 Initial slide heading visible: `True`
 Final slide heading visible: `True`

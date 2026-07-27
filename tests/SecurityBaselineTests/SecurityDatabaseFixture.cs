@@ -1,4 +1,6 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Options;
+using skpd_multi_tenant_api.Options;
 using MySqlConnector;
 using skpd_multi_tenant_api.Services;
 using System.Security.Cryptography;
@@ -16,6 +18,7 @@ public sealed class SecurityDatabaseCollection : ICollectionFixture<SecurityData
 public sealed class SecurityDatabaseFixture : IAsyncLifetime
 {
     public IMySqlConnectionFactory Factory { get; private set; } = null!;
+    public IMediaUrlPolicy MediaUrlPolicy { get; private set; } = null!;
     public int TenantAId { get; private set; }
     public int TenantBId { get; private set; }
     public long UserId { get; private set; }
@@ -45,6 +48,11 @@ public sealed class SecurityDatabaseFixture : IAsyncLifetime
             })
             .Build();
         Factory = new MySqlConnectionFactory(configuration);
+        MediaUrlPolicy = new MediaUrlPolicy(Options.Create(new MediaOptions
+        {
+            PublicOrigin = "https://media.merauke.go.id",
+            StorageRoot = "wwwroot/uploads"
+        }));
 
         var suffix = Guid.NewGuid().ToString("N")[..10];
         TenantASlug = $"qaseca{suffix}";

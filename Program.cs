@@ -2,7 +2,6 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Net;
 using System.Text;
 using System.Threading.RateLimiting;
-using DotNetEnv;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.IdentityModel.Tokens;
@@ -11,9 +10,21 @@ using skpd_multi_tenant_api.Middleware;
 using skpd_multi_tenant_api.Options;
 using skpd_multi_tenant_api.Services;
 
-Env.Load(".env.local");
+var bootstrapEnvironmentName = DeploymentEnvironmentContract.ResolveProcessEnvironment();
+var localEnvironment = LocalEnvironmentBootstrap.Load(
+    bootstrapEnvironmentName,
+    ".env.local",
+    Environment.GetEnvironmentVariable("ALLOW_QA_LOCAL_ENV"));
 
 var builder = WebApplication.CreateBuilder(args);
+
+var deploymentSafety = DeploymentSafetyValidator.Validate(
+    builder.Environment.EnvironmentName,
+    builder.Configuration);
+var configuredOpenApi = builder.Configuration
+    .GetSection(OpenApiOptions.SectionName)
+    .Get<OpenApiOptions>() ?? new OpenApiOptions();
+var openApiEnabled = OpenApiPolicy.Resolve(builder.Environment.EnvironmentName, configuredOpenApi.Enabled);
 
 var isProduction = builder.Environment.IsProduction();
 var allowedHosts = builder.Configuration["AllowedHosts"];
@@ -53,6 +64,12 @@ if (configuredOtp.ExpiryMinutes is < 1 or > 15 || configuredOtp.MaxAttempts is <
 var configuredSmtp = builder.Configuration.GetSection(SmtpOptions.SectionName).Get<SmtpOptions>() ?? new SmtpOptions();
 if (isProduction && configuredSmtp.DisableSend)
     throw new InvalidOperationException("Smtp:DisableSend hanya boleh dipakai pada environment non-production.");
+
+var configuredMedia = builder.Configuration.GetSection(MediaOptions.SectionName).Get<MediaOptions>() ?? new MediaOptions();
+configuredMedia.PublicOrigin = builder.Configuration[$"{MediaOptions.SectionName}:PublicOrigin"]
+                               ?? builder.Configuration["MEDIA_ORIGIN"]
+                               ?? configuredMedia.PublicOrigin;
+configuredMedia.NormalizeAndValidate(builder.Environment);
 
 builder.Services.Configure<ForwardedHeadersOptions>(options =>
 {
@@ -96,6 +113,16 @@ builder.Services.Configure<OtpOptions>(options =>
     options.ExpiryMinutes = configuredOtp.ExpiryMinutes;
     options.MaxAttempts = configuredOtp.MaxAttempts;
     options.HashKey = configuredOtp.HashKey;
+});
+builder.Services.Configure<MediaOptions>(options =>
+{
+    options.PublicOrigin = configuredMedia.PublicOrigin;
+    options.StorageRoot = configuredMedia.StorageRoot;
+    options.MaxImageBytes = configuredMedia.MaxImageBytes;
+    options.MaxPdfBytes = configuredMedia.MaxPdfBytes;
+    options.LegacyAllowedHosts = configuredMedia.LegacyAllowedHosts;
+    options.AllowLegacyExternalRead = configuredMedia.AllowLegacyExternalRead;
+    options.AllowExternalWrite = configuredMedia.AllowExternalWrite;
 });
 builder.Services.AddSingleton(TimeProvider.System);
 var jwtOptions = builder.Configuration.GetSection(JwtOptions.SectionName).Get<JwtOptions>()
@@ -373,6 +400,12 @@ builder.Services.AddAuthorization(options =>
                 c.Value == "manage_templates" ||
                 c.Value == "manage_all")));
 
+    options.AddPolicy("CanManageCustomCss", policy =>
+        policy.RequireAssertion(ctx =>
+            ctx.User.FindAll("permission").Any(c =>
+                c.Value == "manage_custom_css" ||
+                c.Value == "manage_all")));
+
     options.AddPolicy("CanViewSectionDefinitions", policy =>
         policy.RequireAssertion(ctx =>
             ctx.User.FindAll("permission").Any(c =>
@@ -394,10 +427,18 @@ builder.Services.AddAuthorization(options =>
 });
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen();
+if (openApiEnabled)
+    builder.Services.AddSwaggerGen();
 builder.Services.AddMemoryCache();
+builder.Services.AddHealthChecks()
+    .AddCheck<DatabaseReadinessHealthCheck>(
+        "database",
+        failureStatus: Microsoft.Extensions.Diagnostics.HealthChecks.HealthStatus.Unhealthy,
+        tags: ["ready"],
+        timeout: TimeSpan.FromSeconds(3));
 
-builder.Services.AddScoped<IMySqlConnectionFactory, MySqlConnectionFactory>();
+builder.Services.AddSingleton<IMySqlConnectionFactory, MySqlConnectionFactory>();
+builder.Services.AddSingleton<IDatabaseReadinessProbe, MySqlDatabaseReadinessProbe>();
 builder.Services.AddScoped<ISkpdService, SkpdService>();
 builder.Services.AddScoped<IOtpService, OtpService>();
 builder.Services.AddScoped<IEmailService, EmailService>();
@@ -415,10 +456,15 @@ builder.Services.AddScoped<IAuditLogService, AuditLogService>();
 builder.Services.AddScoped<ISettingsService, SettingsService>();
 builder.Services.AddScoped<INotificationService, NotificationService>();
 builder.Services.AddScoped<IMediaService, MediaService>();
+builder.Services.AddScoped<IMediaUrlPolicy, MediaUrlPolicy>();
+builder.Services.AddScoped<IMediaUploadService, MediaUploadService>();
+builder.Services.AddScoped<IMediaReferenceService, MediaReferenceService>();
 builder.Services.AddScoped<IMenuService, MenuService>();
 builder.Services.AddScoped<ISkpdHeroSettingsService, SkpdHeroSettingsService>();
 builder.Services.AddScoped<ISkpdSectionsService, SkpdSectionsService>();
 builder.Services.AddScoped<ISkpdTemplatesService, SkpdTemplatesService>();
+builder.Services.AddSingleton<ICustomCssValidationService, CustomCssValidationService>();
+builder.Services.AddScoped<ICustomCssService, CustomCssService>();
 builder.Services.AddScoped<ISkpdWidgetService, SkpdWidgetService>();
 builder.Services.AddScoped<ITemplateService, TemplateService>();
 builder.Services.AddScoped<ITemplateSectionService, TemplateSectionService>();
@@ -432,6 +478,13 @@ builder.Services.AddScoped<IPublicSitemapService, PublicSitemapService>();
 builder.Services.AddScoped<ISectionDefinitionService, SectionDefinitionService>();
 
 var app = builder.Build();
+
+app.Logger.LogInformation(
+    "Configuration source category: {SourceCategory}. Deployment safety disabled flags: {DisabledFlags}.",
+    localEnvironment.SourceCategory,
+    string.Join(",", deploymentSafety.DisabledFlags));
+if (openApiEnabled && builder.Environment.IsStaging())
+    app.Logger.LogWarning("OpenAPI enabled on Staging; edge IP protection is required.");
 
 var refreshCompatibility = app.Services
     .GetRequiredService<Microsoft.Extensions.Options.IOptions<RefreshTokenCompatibilityOptions>>()
@@ -450,11 +503,26 @@ else
 }
 
 app.UseForwardedHeaders();
-app.UseSwagger();
-app.UseSwaggerUI();
+if (openApiEnabled)
+{
+    app.UseSwagger();
+    app.UseSwaggerUI();
+}
 
 app.UseCors("AllowFrontend");
-app.UseStaticFiles();
+app.UseStaticFiles(new StaticFileOptions
+{
+    OnPrepareResponse = context =>
+    {
+        if (context.Context.Request.Path.StartsWithSegments("/uploads"))
+        {
+            context.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            context.Context.Response.Headers["X-Content-Type-Options"] = "nosniff";
+            if (context.Context.Response.ContentType?.StartsWith("application/pdf", StringComparison.OrdinalIgnoreCase) == true)
+                context.Context.Response.Headers.ContentDisposition = "attachment";
+        }
+    }
+});
 
 app.UseMiddleware<AuthResponseSecurityMiddleware>();
 app.UseAuthentication();
@@ -469,6 +537,8 @@ app.MapGet("/", () => Results.Ok(new
     name = "Website Terintegrasi SKPD Kabupaten Merauke API",
     mode = "Multi-Tenancy + Dynamic Subdomain + API Gateway Ready"
 }));
+
+app.MapApplicationHealthEndpoints();
 
 app.MapAuthEndpoints();
 app.MapSkpdEndpoints();
